@@ -88,7 +88,7 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
     try {
       results[name] = { status: "ok", ...(await fn()), ms: ms() };
     } catch (error) {
-      fail(name, error, ms());
+      await fail(name, error, ms());
     }
   };
 
