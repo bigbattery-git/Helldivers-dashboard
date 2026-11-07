@@ -11,6 +11,7 @@ import {
 import { DEADLINE_MS, runCollection } from "./run";
 import { collectSteamNews } from "./steam";
 import { translatePending } from "./translate";
+import { SourceError } from "./util";
 import { checkDeletedX, collectX } from "./x";
 
 vi.mock("@sentry/nextjs", () => ({
@@ -208,6 +209,38 @@ describe("runCollection", () => {
   it("skips war stats within the hour", async () => {
     const { results } = await runCollection(fakeDb().client, now);
     expect(results.warStats).toEqual({ status: "skipped" });
+  });
+
+  describe("Sentry reports", () => {
+    const outage = () => new SourceError("HTTP 503 x", "http", { status: 503 });
+
+    it("does not report a first transient failure", async () => {
+      vi.mocked(collectSteamNews).mockRejectedValueOnce(outage());
+      const { results } = await runCollection(fakeDb().client, now);
+      expect(results.steamNews).toMatchObject({ status: "error" });
+      expect(Sentry.captureException).not.toHaveBeenCalled();
+    });
+
+    it("reports a transient failure that repeats", async () => {
+      const { db, client } = fakeDb();
+      db.collectionRun.findFirst.mockResolvedValueOnce({
+        results: { steamNews: { status: "error" } },
+      });
+      vi.mocked(collectSteamNews).mockRejectedValueOnce(outage());
+      await runCollection(client, now);
+      expect(Sentry.captureException).toHaveBeenCalledOnce();
+    });
+
+    it("always reports non-transient errors", async () => {
+      vi.mocked(collectSteamNews).mockRejectedValueOnce(
+        new SourceError("bad shape", "validation"),
+      );
+      vi.mocked(collectStatus).mockRejectedValueOnce(
+        new SourceError("HTTP 404 x", "http", { status: 404 }),
+      );
+      await runCollection(fakeDb().client, now);
+      expect(Sentry.captureException).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("still flushes Sentry when closing the run fails", async () => {
