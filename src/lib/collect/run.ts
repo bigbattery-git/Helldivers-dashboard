@@ -29,6 +29,17 @@ type SourceResult =
   | { status: "error"; ms?: number; kind?: string; error: string }
   | { status: "skipped"; reason?: string };
 
+// Rate limits, 5xx, timeouts and network drops: they usually clear by the next run.
+const isTransient = (error: unknown) =>
+  error instanceof SourceError
+    ? error.kind === "http" &&
+      typeof error.extra?.status === "number" &&
+      (error.extra.status === 429 || error.extra.status >= 500)
+    : error instanceof Error &&
+      (error.name === "TimeoutError" ||
+        error.name === "AbortError" ||
+        (error instanceof TypeError && error.message === "fetch failed"));
+
 // One collection pass (SRS v3 §5). Each source is isolated: a failure is recorded and the rest continue (D-08).
 export async function runCollection(db: PrismaClient, now = new Date()) {
   const started = performance.now();
@@ -44,7 +55,7 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
     })
     .then((r) => r?.results as Record<string, SourceResult> | undefined);
 
-  const fail = (name: string, error: unknown, ms?: number) => {
+  const fail = async (name: string, error: unknown, ms?: number) => {
     const source = error instanceof SourceError ? error : undefined;
     results[name] = {
       status: "error",
@@ -52,6 +63,12 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
       kind: source?.kind,
       error: String(error).slice(0, 200),
     };
+    // A one-off outage is only recorded; it is reported once the same source failed the run before too.
+    if (
+      isTransient(error) &&
+      (await previous.catch(() => undefined))?.[name]?.status !== "error"
+    )
+      return;
     Sentry.captureException(error, {
       tags: { source: name },
       extra: source?.extra,
