@@ -6,6 +6,7 @@
 
 헬다이버즈2 대시보드: 은하 전쟁 현황, 주요 명령(MO), 뉴스/패치노트, 통계/추이 그래프를 한 화면에 모아 보여주는 웹 서비스. 커뮤니티 공유용이자 개인 포트폴리오이며 개인 VPS에 Docker로 배포한다 ([ADR 0007](docs/adr/0007-self-hosting.md)). 배포는 `bake` 스킬 절차를 따르고, 운영 설정(compose·환경변수·호스트 cron)은 ops 저장소 `infra/apps/helldivers-dashboard/`에 있다.
 
+- 운영 주소: https://helldivers-dashboard.wonsang.dev (개인 VPS, `bake` 스킬로 배포. 이전 Vercel 주소는 계정 차단으로 쓰지 않음)
 - 언어·프레임워크: TypeScript, Next.js (App Router), Node.js 런타임
 - 패키지 매니저: pnpm
 - DB·ORM·스케줄러: 서버 Postgres 17 컨테이너 + Prisma 7 + 서버 호스트 cron ([ADR 0007](docs/adr/0007-self-hosting.md). 0003의 Supabase·0004의 pg_cron을 대체). 로컬 개발 DB는 계속 로컬 Supabase
