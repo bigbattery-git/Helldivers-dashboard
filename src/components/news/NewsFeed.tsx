@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Markup } from "@/components/hud/Markup";
+import { track } from "@/lib/analytics";
 import { formatKst } from "@/lib/hd/format";
 import { kindLabel } from "@/lib/hd/news";
 
@@ -54,7 +55,11 @@ export function NewsFeed({ entries }: { entries: FeedEntry[] }) {
               key={f.value}
               type="button"
               aria-pressed={kind === f.value}
-              onClick={() => setKind(f.value)}
+              onClick={() => {
+                if (f.value !== kind)
+                  track("news_filter_changed", { kind: f.value });
+                setKind(f.value);
+              }}
               className="min-h-[44px] border border-line px-3 font-mono text-xs text-subtle aria-pressed:border-muted aria-pressed:text-strong focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
             >
               {f.label}

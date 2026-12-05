@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { track } from "@/lib/analytics";
 import { RANGES, type Point, type Range } from "@/lib/hd/series";
 import { type ChartFormat, LineChart } from "./LineChart";
 
@@ -24,7 +25,11 @@ export function RangeChart({
             key={r.value}
             type="button"
             aria-pressed={range === r.value}
-            onClick={() => setRange(r.value)}
+            onClick={() => {
+              if (r.value !== range)
+                track("stats_range_changed", { range: r.value, chart: label });
+              setRange(r.value);
+            }}
             className="min-h-[32px] border border-line px-2 font-mono text-[11px] text-subtle aria-pressed:border-muted aria-pressed:text-strong focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
           >
             {r.label}

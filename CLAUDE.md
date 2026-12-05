@@ -67,6 +67,8 @@ Next.js 화면 (src/app)
 | `scripts/retention.sql` | 30일 정리 SQL. 서버 호스트 cron이 `psql`로 실행 |
 | `Dockerfile`, `docker-entrypoint.sh` | 배포 이미지(standalone 서버 + 시작 시 마이그레이션용 Prisma CLI `/opt/prisma`) |
 | `src/app/api/health/route.ts` | `GET /api/health` — DB 응답과 마지막 수집 시각. `connection()`으로 요청 시점에만 실행 |
+| `src/instrumentation-client.ts` | 운영 빌드·공개 도메인에서만 PostHog 초기화(`NEXT_PUBLIC_POSTHOG_KEY`). 기능 이벤트는 `src/lib/analytics.ts`의 `track()` |
+| `src/app/ingest/[...path]/route.ts` | PostHog 프록시(`/ingest/*` → PostHog US). 쿠키 없이 고른 헤더만 넘긴다 |
 | `supabase/config.toml` | 로컬 Supabase 설정 |
 
 ## UI·디자인 시스템
@@ -140,3 +142,22 @@ Conventional Commits 형식에 한국어 subject를 쓴다.
 
 - Windows에서 개발한다. 저장소는 LF 줄바꿈, UTF-8(BOM 없음)을 쓴다 (`.gitattributes`, `.editorconfig`). CRLF나 BOM이 섞이면 인코딩 훅이 경고한다.
 - 훅 스크립트는 셸 차이를 피하려고 Node(`.mjs`)로 작성한다.
+
+## PostHog 이용 통계
+
+- app_id: `Helldivers-dashboard` (repo 이름). 모든 이벤트에 `instrumentation-client.ts`의 `before_send`가 붙인다.
+- 대시보드: https://us.posthog.com/project/784011/dashboard/2459246
+- 이벤트 목록: `docs/analytics-events.md`
+- 기능 이벤트는 `src/lib/analytics.ts`의 `track()`으로만 보낸다. `posthog.capture`를 직접 부르지 않는다.
+
+### 기능을 바꾸면 PostHog도 같은 변경 안에서 맞춘다
+사용자가 쓰는 기능을 추가·수정·삭제하는 작업이면, 커밋 전에 아래를 함께 한다. 스타일·리팩터링·버그 수정처럼 사용 흐름이 바뀌지 않는 작업은 건너뛴다.
+
+- **추가:** 그 기능이 "쓰였다"고 볼 수 있는 핵심 동작에 `track("<대상>_<과거형 동작>", {...})`을 1~3개 넣는다(예: `quest_completed`). 이벤트 목록에 행을 추가하고, 대시보드에 인사이트를 붙인다:
+  `& "$HOME\.claude\skills\posthog\scripts\posthog-api.ps1" -Action add-event -AppId Helldivers-dashboard -Event <이벤트> -Title "<무엇을 세는지>"`
+- **수정:** 이벤트가 세는 의미가 그대로면 이름을 유지한다. 의미가 바뀌면 새 이름으로 추가하고 옛 이벤트는 아래 "삭제"처럼 처리한다. 속성이 바뀌면 이벤트 목록을 고친다.
+- **삭제:** `track` 호출을 지우고, 이벤트 목록의 상태를 `삭제됨(YYYY-MM-DD)`로 바꾼다(행은 남긴다). 대시보드에서 뗀다:
+  `& "$HOME\.claude\skills\posthog\scripts\posthog-api.ps1" -Action remove-event -AppId Helldivers-dashboard -Event <이벤트>`
+- 속성에는 이름·이메일·금액·자유 입력 글 같은 개인 정보를 넣지 않는다. 불투명한 id, 개수, 고정된 선택지 값만 쓴다.
+- 세션에 PostHog 커넥터가 있으면 위 스크립트 대신 커넥터로 같은 일을 한다(인사이트 이름 `Helldivers-dashboard <이벤트>`, 대시보드 `Helldivers-dashboard`, 삭제는 이름 앞에 `[삭제됨]`을 붙이고 대시보드에서 뗀다).
+- 커넥터가 없으면 스크립트를 쓴다. 스크립트는 사용자 환경 변수 `POSTHOG_PERSONAL_API_KEY`를 쓰고, 값은 출력하지 않는다. 둘 다 없으면 코드와 이벤트 목록만 고치고, 대시보드 반영은 못 했다고 보고한다.
