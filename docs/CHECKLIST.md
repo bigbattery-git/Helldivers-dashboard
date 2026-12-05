@@ -275,7 +275,7 @@ P2 남은 항목(E-02 클라우드 DB, E-03 Vercel 연결, E-07 Preview 배포)�
 - [ ] 홈 화면이 모바일 LCP 2.5초 이하다
 - [ ] 소스 하나를 일부러 실패시켰을 때 폴백·지연 배지가 동작한다
 - [ ] 클라우드 15분 수집이 24시간 연속(실패 슬롯 ≤ 2) 돌았다
-- [x] Production 배포 URL을 확보했다 (`helldivers-dashboard.vercel.app`, 2026-10-27. 수집 후 홈에 실데이터 확인)
+- [x] Production 배포 URL을 확보했다 (`helldivers-dashboard.vercel.app`, 2026-10-27. 수집 후 홈에 실데이터 확인). 2026-12-05 개인 VPS로 이전: `https://helldivers-dashboard.wonsang.dev` (Vercel 계정 차단으로 기존 주소는 402, Supabase 데이터 이전 후 행 수 일치 확인)
 - [ ] CI 녹색
 
 ## 백로그
