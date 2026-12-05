@@ -23,6 +23,7 @@
 **A를 채택한다.** `@sentry/nextjs`를 서버(Node.js 런타임)에서만 초기화한다.
 
 - `SENTRY_DSN`이 없거나 Vercel 런타임(`VERCEL`)이 아니면 초기화하지 않는다. 로컬 `.env.local`에 DSN이 있어도 개발·로컬 빌드 오류는 보내지 않는다. `environment`는 `VERCEL_ENV`(production/preview).
+  - **2026-12-05 변경 (ADR 0007)**: 개인 VPS로 옮기면서 조건을 `SENTRY_DSN`과 `SENTRY_ENVIRONMENT`가 둘 다 있을 때로 바꿨다. 서버 compose가 `SENTRY_ENVIRONMENT=production`을 넣고, `environment` 값도 이 변수를 쓴다.
 - 수집 소스 오류는 `captureException`으로 보내고, 검증 실패는 zod 오류와 응답 앞 2 KB를 함께 첨부한다.
 - `collection_run.results`에는 상태 요약만 남긴다.
 - 클라이언트 SDK, 성능 추적, 소스맵 업로드는 쓰지 않는다(필요해지면 이 ADR을 갱신).

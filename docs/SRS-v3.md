@@ -3,7 +3,7 @@
 | 항목 | 내용 |
 | --- | --- |
 | 문서 버전 | v3.0 (2026-10-26) |
-| 상태 | 승인 (2026-10-26, 인터뷰 결정 반영) |
+| 상태 | 승인 (2026-10-26, 인터뷰 결정 반영). 2026-12-05: 실행 주체(pg_cron, `pnpm db:cron`)는 ADR 0007의 서버 호스트 cron으로 대체. 정리 SQL은 `scripts/retention.sql` |
 | 범위 | P3 데이터 수집: 외부 소스 → `POST /api/collect` → Supabase Postgres. 화면은 P4 |
 | 입력 | [SRS v2](SRS-v2.md) §5 (D-01~D-08), [ADR 0001~0005](adr/), `docs/research/*.md` |
 | 진행 관리 | [CHECKLIST.md](CHECKLIST.md) P3 |

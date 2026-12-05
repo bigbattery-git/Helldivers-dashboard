@@ -22,6 +22,7 @@ RUN pnpm build && mkdir -p public
 # Prisma CLI for `migrate deploy` at startup. The standalone node_modules is traced for the
 # server only, so the CLI and its config get their own directory with a full install.
 FROM node:24-alpine AS migrate
+RUN apk add --no-cache openssl
 WORKDIR /opt/prisma
 COPY package.json /tmp/package.json
 RUN version=$(node -p "require('/tmp/package.json').devDependencies.prisma") \
