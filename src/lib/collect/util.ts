@@ -36,7 +36,7 @@ export async function fetchText(
 ): Promise<{ text: string; date: Date }> {
   const res = await fetch(url, {
     headers: { "User-Agent": USER_AGENT, ...headers },
-    // 8 s keeps the sequential Arrowhead chain (at most 6 calls) under maxDuration 60
+    // 8 s keeps the sequential Arrowhead chain (at most 6 calls) under the 60 s collect budget
     signal: AbortSignal.timeout(8_000),
     cache: "no-store",
   });

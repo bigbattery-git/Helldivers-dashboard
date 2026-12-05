@@ -5,12 +5,10 @@ import { runCollection } from "@/lib/collect/run";
 import { TAGS } from "@/lib/data/cache";
 import { getDb } from "@/lib/db";
 
-export const maxDuration = 60;
-
 // Cached pages that read the collected data.
 const WARM_PATHS = ["/", "/news", "/stats"];
 
-// Called every 15 minutes by Supabase Cron (ADR 0004, SRS v3 §5).
+// Called every 15 minutes by the server host cron (ADR 0007, SRS v3 §5).
 export async function POST(request: Request) {
   await connection();
   if (
