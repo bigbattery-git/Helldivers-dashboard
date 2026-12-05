@@ -37,6 +37,7 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
+          build-args: NEXT_PUBLIC_POSTHOG_KEY=${{ vars.NEXT_PUBLIC_POSTHOG_KEY }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: |
             ${{ steps.meta.outputs.image }}:latest

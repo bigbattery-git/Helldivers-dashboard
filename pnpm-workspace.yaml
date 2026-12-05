@@ -1,5 +1,6 @@
 allowBuilds:
   "@prisma/engines": true
+  core-js: false
   prisma: true
   sharp: false
   supabase: true

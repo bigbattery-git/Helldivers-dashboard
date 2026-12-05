@@ -11,6 +11,7 @@ import {
   toMapPercent,
 } from "@/lib/hd/map";
 import { factionOf, factionStyle } from "@/lib/hd/terms";
+import { track } from "@/lib/analytics";
 import { DefenseTooltip, LiberationTooltip } from "./MapTooltips";
 
 // Decorative stars in the 640x380 map well (copied from the design reference).
@@ -40,6 +41,15 @@ export function GalaxyMap({
   const targets = new Set(moTargets);
   const labelled = labelledPlanets(fronts, targets);
   const tip = fronts.find((f) => f.index === open);
+  // Counts a tooltip once per planet it opens on (hover, focus and click on the same planet fire together).
+  const show = (f: Front) => {
+    if (open !== f.index)
+      track("planet_tooltip_opened", {
+        kind: f.defense ? "defense" : "liberation",
+        planet: f.name,
+      });
+    setOpen(f.index);
+  };
   const tipPos = tip && toMapPercent(tip.position.x, tip.position.y);
   const tipLeft = tipPos && flipsLeft(tipPos.left);
 
@@ -148,11 +158,11 @@ export function GalaxyMap({
                       : `${f.name} 해방도 ${formatPercent(f.progress)}`
                   }`}
                   aria-describedby={open === f.index ? "map-tip" : undefined}
-                  onMouseEnter={() => setOpen(f.index)}
+                  onMouseEnter={() => show(f)}
                   onMouseLeave={() => setOpen(null)}
-                  onFocus={() => setOpen(f.index)}
+                  onFocus={() => show(f)}
                   onBlur={() => setOpen(null)}
-                  onClick={() => setOpen(f.index)}
+                  onClick={() => show(f)}
                   className={`hd-marker absolute -translate-x-1/2 -translate-y-1/2 ${
                     targets.has(f.index) ? "hd-marker--major" : ""
                   }`}

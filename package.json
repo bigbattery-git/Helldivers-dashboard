@@ -22,6 +22,7 @@
     "@prisma/client": "7.10.1",
     "@sentry/nextjs": "^11.9.0",
     "next": "16.4.3",
+    "posthog-js": "^1.457.6",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "zod": "^4.6.7"
