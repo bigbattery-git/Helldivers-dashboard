@@ -15,7 +15,6 @@
     "db:start": "supabase start -x gotrue,realtime,storage-api,imgproxy,mailpit,postgrest,edge-runtime,logflare,vector,supavisor",
     "db:stop": "supabase stop",
     "db:migrate": "prisma migrate dev",
-    "db:cron": "node scripts/cron-sql.mjs | prisma db execute --stdin",
     "postinstall": "prisma generate"
   },
   "dependencies": {

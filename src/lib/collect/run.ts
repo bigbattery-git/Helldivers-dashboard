@@ -19,7 +19,7 @@ import { checkDeletedX, collectX } from "./x";
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
-// Leaves room for the closing update (query_timeout 10s) and Sentry flush (2s) inside maxDuration 60s.
+// Leaves room for the closing update (query_timeout 10s) and Sentry flush (2s) inside the 60 s budget the host cron allows a collect.
 export const DEADLINE_MS = 40_000;
 // Room for the translation writes after the Gemini call.
 const WRITE_MS = 5_000;
@@ -170,7 +170,7 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
   };
 
   let timer: ReturnType<typeof setTimeout> | undefined;
-  // A hung source must not run into maxDuration, where the platform kills us before `finally`.
+  // A hung source must not outlive the caller's timeout and leave the run unrecorded.
   const deadline = new Promise<void>((resolve) => {
     timer = setTimeout(() => {
       expired = true;
