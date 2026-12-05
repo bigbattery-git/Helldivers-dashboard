@@ -4,11 +4,11 @@
 
 ## 프로젝트 개요
 
-헬다이버즈2 대시보드: 은하 전쟁 현황, 주요 명령(MO), 뉴스/패치노트, 통계/추이 그래프를 한 화면에 모아 보여주는 웹 서비스. 커뮤니티 공유용이자 개인 포트폴리오이며 Vercel(Hobby 티어)에 배포한다.
+헬다이버즈2 대시보드: 은하 전쟁 현황, 주요 명령(MO), 뉴스/패치노트, 통계/추이 그래프를 한 화면에 모아 보여주는 웹 서비스. 커뮤니티 공유용이자 개인 포트폴리오이며 개인 VPS에 Docker로 배포한다 ([ADR 0007](docs/adr/0007-self-hosting.md)). 배포는 `bake` 스킬 절차를 따르고, 운영 설정(compose·환경변수·호스트 cron)은 ops 저장소 `infra/apps/helldivers-dashboard/`에 있다.
 
 - 언어·프레임워크: TypeScript, Next.js (App Router), Node.js 런타임
 - 패키지 매니저: pnpm
-- DB·ORM·스케줄러: Supabase Postgres + Prisma 7 + Supabase Cron ([ADR 0003](docs/adr/0003-database-and-orm.md), [0004](docs/adr/0004-scheduler.md))
+- DB·ORM·스케줄러: 서버 Postgres 17 컨테이너 + Prisma 7 + 서버 호스트 cron ([ADR 0007](docs/adr/0007-self-hosting.md). 0003의 Supabase·0004의 pg_cron을 대체). 로컬 개발 DB는 계속 로컬 Supabase
 - Next.js 16은 학습 데이터와 API가 다를 수 있다. 코드 작성 전 [AGENTS.md](AGENTS.md)대로 `node_modules/next/dist/docs/`의 해당 문서를 확인한다
 
 ## 현재 단계
@@ -24,7 +24,7 @@
 | 명령 | 내용 |
 | --- | --- |
 | `pnpm dev` | 개발 서버 (`http://localhost:4100`. 3000~3104는 다른 로컬 프로젝트가 써서 피한다) |
-| `pnpm build` | 프로덕션 빌드(`prisma generate` 후 `next build`. Vercel이 빌드 캐시로 설치를 건너뛰면 `postinstall`이 돌지 않아서). CI·로컬 빌드는 DB에 접속하지 않고 빈 화면을 굽는다. Vercel 빌드(`VERCEL=1`)만 DB를 읽어 배포 직후에도 실데이터가 나간다 |
+| `pnpm build` | 프로덕션 빌드(`prisma generate` 후 `next build`, `output: "standalone"`). 빌드(CI·로컬·Docker 이미지)는 DB에 접속하지 않고 빈 화면을 굽는다. 컨테이너가 뜬 뒤 첫 수집이 태그를 만료시켜 실데이터로 채운다 |
 | `pnpm lint` / `pnpm format` / `pnpm format:check` | ESLint / Prettier (`*.md`, `.claude/`는 포맷 제외) |
 | `pnpm typecheck` | `next typegen` 후 `tsc --noEmit` |
 | `pnpm test` | 단위 테스트 (Vitest `unit` 프로젝트, `src/**/*.test.ts`) |
@@ -32,10 +32,12 @@
 | `pnpm test:smoke` | 실제 외부 API를 부르는 스모크 테스트 (`*.smoke.test.ts`). CI에서는 돌리지 않는다 |
 | `pnpm db:start` / `pnpm db:stop` | 로컬 Supabase(Docker, DB `127.0.0.1:54322`, Studio `:54323`) |
 | `pnpm db:migrate` | `prisma migrate dev` (스키마 변경 → 마이그레이션 생성·적용). 생성 후 `prisma generate`로 클라이언트 갱신 |
-| `pnpm db:cron` | pg_cron에 15분 수집·30일 정리 작업 등록 (`CRON_SECRET` 필요, `COLLECT_URL` 기본은 로컬 dev 서버) |
+| `docker build -t helldivers-test .` | 배포 이미지 로컬 빌드(`Dockerfile`). 컨테이너는 시작할 때 `prisma migrate deploy` 후 `node server.js` (`docker-entrypoint.sh`) |
 
 - 로컬에서는 `DATABASE_URL`·`DIRECT_URL`이 없으면 로컬 Supabase 기본 주소를 쓴다. 프로덕션은 `DATABASE_URL`이 없으면 오류를 낸다. 키 이름은 `.env.example`.
-- 클라우드 DB(Supabase 시드니, Vercel 함수 `syd1`)에 대한 명령은 `.env.cloud`(`DIRECT_URL`=Session pooler 5432, `COLLECT_URL`=배포 주소)를 먼저 읽어 실행한다: `node --env-file=.env.cloud node_modules/prisma/build/index.js migrate deploy`, cron 등록은 `node --env-file=.env.cloud scripts/cron-sql.mjs | node --env-file=.env.cloud node_modules/prisma/build/index.js db execute --stdin`. `vercel env pull`은 `.env.local`을 덮어쓰므로 쓰지 않는다.
+- 로컬 수집은 스케줄러 없이 수동으로 한다: `pnpm dev`를 띄운 뒤 `curl -X POST -H "Authorization: Bearer $CRON_SECRET" http://localhost:4100/api/collect`.
+- 서버 배포: GitHub Actions(`.github/workflows/image.yml`)가 main 머지 때 ghcr.io 이미지를 굽고, 서버는 `docker compose pull && up -d`로 갱신한다(`bake` 스킬). 마이그레이션은 컨테이너 시작 시 자동 적용된다.
+- 서버 스케줄: 호스트 cron이 15분마다 `docker exec helldivers-dashboard sh -c 'wget ... http://127.0.0.1:3000/api/collect'`로 수집하고, 매일 `docker exec -i helldivers-db psql ... < scripts/retention.sql`로 30일 지난 행을 지운다. 정확한 crontab은 ops 저장소에 있다.
 - Prisma 클라이언트는 `src/generated/prisma`에 생성되며(`postinstall`), 커밋하지 않는다.
 - CI(`.github/workflows/ci.yml`): `format:check → lint → typecheck → test → build`.
 
@@ -45,9 +47,9 @@
 
 ```
 Arrowhead API, 커뮤니티 API(폴백), Steam, X
-        │  15분마다 (Supabase Cron → POST /api/collect)
+        │  15분마다 (서버 호스트 cron → docker exec wget → POST /api/collect)
         ▼
-Supabase Postgres  ← Prisma (src/lib/db.ts)
+서버 Postgres 17 컨테이너  ← Prisma (src/lib/db.ts)
         │  'use cache' + cacheTag, 수집 후 revalidateTag (P4)
         ▼
 Next.js 화면 (src/app)
@@ -60,8 +62,9 @@ Next.js 화면 (src/app)
 | `src/lib/db-url.ts` | DB URL 선택(환경변수 → 로컬 기본값, 프로덕션은 필수) |
 | `src/lib/collect/` | 수집: `run.ts`(소스별 격리 실행·`collection_run` 기록), `arrowhead.ts`·`steam.ts`(zod 검증·저장. Arrowhead가 실패하면 커뮤니티 API `/raw` 미러로 폴백, `COMMUNITY_API_CONTACT` 필요), `auth.ts`(Bearer 검증), `util.ts`(슬롯·전쟁 시간·fetch). 명세는 [SRS v3](docs/SRS-v3.md) |
 | `src/app/api/collect/route.ts` | `POST /api/collect` — Bearer `CRON_SECRET` 검증 후 수집 1회 |
-| `src/instrumentation.ts` | `SENTRY_DSN`이 있을 때만 서버 측 Sentry 초기화 (ADR 0005) |
-| `scripts/cron-sql.mjs` | `pnpm db:cron`이 실행하는 Cron 등록 SQL 생성 |
+| `src/instrumentation.ts` | `SENTRY_DSN`과 `SENTRY_ENVIRONMENT`가 모두 있을 때만 서버 측 Sentry 초기화 (ADR 0005, 0007) |
+| `scripts/retention.sql` | 30일 정리 SQL. 서버 호스트 cron이 `psql`로 실행 |
+| `Dockerfile`, `docker-entrypoint.sh` | 배포 이미지(standalone 서버 + 시작 시 마이그레이션용 Prisma CLI `/opt/prisma`) |
 | `src/app/api/health/route.ts` | `GET /api/health` — DB 응답과 마지막 수집 시각. `connection()`으로 요청 시점에만 실행 |
 | `supabase/config.toml` | 로컬 Supabase 설정 |
 
@@ -117,7 +120,7 @@ Conventional Commits 형식에 한국어 subject를 쓴다.
 - 요청에는 식별 가능한 `User-Agent`를 넣고, 소스가 요구하는 식별 헤더(예: 커뮤니티 API의 `X-Super-Client`, `X-Super-Contact`)를 지킨다.
 - 각 소스의 레이트리밋을 넘지 않게 호출 주기를 정한다. 조사 중 반복 호출도 최소화한다.
 - 비공식 크롤링은 조사는 하되, 약관·차단 리스크를 문서화하고 ADR로 채택을 결정하기 전에는 구현하지 않는다.
-- API 키·DB URL 등 비밀정보는 커밋하지 않는다. Vercel 환경변수로만 관리하고, 필요한 키 이름은 `.env.example`에 적는다.
+- API 키·DB URL 등 비밀정보는 커밋하지 않는다. 서버의 compose 환경 파일로만 관리하고, 필요한 키 이름은 `.env.example`에 적는다.
 
 ## 하네스 구성
 
