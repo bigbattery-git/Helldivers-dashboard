@@ -37,7 +37,14 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
-          build-args: NEXT_PUBLIC_POSTHOG_KEY=${{ vars.NEXT_PUBLIC_POSTHOG_KEY }}
+          build-args: |
+            NEXT_PUBLIC_POSTHOG_KEY=${{ vars.NEXT_PUBLIC_POSTHOG_KEY }}
+            TRACKING_LOG_PROJECT_ID=${{ vars.TRACKING_LOG_PROJECT_ID }}
+            TRACKING_LOG_KEY=${{ vars.TRACKING_LOG_KEY }}
+            TRACKING_LOG_RELEASE=${{ github.sha }}
+          # PR 빌드는 배포되지 않는 release라 source map을 올리지 않는다(지우기만 한다)
+          secrets: |
+            TRACKING_LOG_UPLOAD_KEY=${{ github.event_name != 'pull_request' && secrets.TRACKING_LOG_UPLOAD_KEY || '' }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: |
             ${{ steps.meta.outputs.image }}:latest

@@ -3,3 +3,5 @@
 .claude/
 pnpm-lock.yaml
 pnpm-workspace.yaml
+# vendored build output (tracking-log SDK)
+vendor/
