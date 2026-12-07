@@ -1,4 +1,14 @@
+import { init as initTrackingLog } from "@tracking-log/sdk-js/browser";
 import posthog from "posthog-js";
+
+// Error reporting to the self-hosted tracking-log. A no-op without the key, which only the
+// production image build bakes in (Docker build-arg), so local dev never reports.
+initTrackingLog({
+  endpoint: process.env.NEXT_PUBLIC_TRACKING_LOG_ENDPOINT,
+  projectId: process.env.NEXT_PUBLIC_TRACKING_LOG_PROJECT_ID,
+  key: process.env.NEXT_PUBLIC_TRACKING_LOG_KEY,
+  release: process.env.NEXT_PUBLIC_TRACKING_LOG_RELEASE,
+});
 
 // app_id is the GitHub repo name. Every app shares one PostHog project and is split by this value.
 const APP_ID = "Helldivers-dashboard";

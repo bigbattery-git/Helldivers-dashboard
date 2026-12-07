@@ -63,7 +63,8 @@ Next.js 화면 (src/app)
 | `src/lib/db-url.ts` | DB URL 선택(환경변수 → 로컬 기본값, 프로덕션은 필수) |
 | `src/lib/collect/` | 수집: `run.ts`(소스별 격리 실행·`collection_run` 기록), `arrowhead.ts`·`steam.ts`(zod 검증·저장. Arrowhead가 실패하면 커뮤니티 API `/raw` 미러로 폴백, `COMMUNITY_API_CONTACT` 필요), `auth.ts`(Bearer 검증), `util.ts`(슬롯·전쟁 시간·fetch). 명세는 [SRS v3](docs/SRS-v3.md) |
 | `src/app/api/collect/route.ts` | `POST /api/collect` — Bearer `CRON_SECRET` 검증 후 수집 1회 |
-| `src/instrumentation.ts` | `SENTRY_DSN`과 `SENTRY_ENVIRONMENT`가 모두 있을 때만 서버 측 Sentry 초기화 (ADR 0005, 0007) |
+| `src/instrumentation.ts` | `SENTRY_DSN`과 `SENTRY_ENVIRONMENT`가 모두 있을 때만 서버 측 Sentry 초기화 (ADR 0005, 0007). 자체 오류 수집기 tracking-log도 초기화(`TRACKING_LOG_*`가 없으면 아무 일도 안 함, 값은 서버 `.env`) |
+| `vendor/tracking-log-sdk-js/` | tracking-log SDK 빌드 결과 복사본(`file:` 의존성). 손으로 고치지 않고 `tracking-log-connect` 스킬로 다시 복사한다. 브라우저 init은 `instrumentation-client.ts`, 렌더링 오류는 `src/app/global-error.tsx`. 이미지 빌드 때 source map을 올리고 지운다(`Dockerfile`, `image.yml`) |
 | `scripts/retention.sql` | 30일 정리 SQL. 서버 호스트 cron이 `psql`로 실행 |
 | `Dockerfile`, `docker-entrypoint.sh` | 배포 이미지(standalone 서버 + 시작 시 마이그레이션용 Prisma CLI `/opt/prisma`) |
 | `src/app/api/health/route.ts` | `GET /api/health` — DB 응답과 마지막 수집 시각. `connection()`으로 요청 시점에만 실행 |

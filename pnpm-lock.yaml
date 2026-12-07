@@ -175,6 +175,9 @@ importers:
       '@sentry/nextjs':
         specifier: ^11.9.0
         version: 11.9.0(next@16.4.6(@babel/core@7.29.7(supports-color@7.2.0))(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(react@19.3.0)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
+      '@tracking-log/sdk-js':
+        specifier: file:./vendor/tracking-log-sdk-js
+        version: file:vendor/tracking-log-sdk-js
       next:
         specifier: 16.4.6
         version: 16.4.6(@babel/core@7.29.7(supports-color@7.2.0))(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
@@ -1448,6 +1451,11 @@ packages:
 
   '@tailwindcss/turbopack@4.3.3':
     resolution: {integrity: sha512-FgL4wRgItNdXcDjcgYUSd59gNsWqNVK4GotjZimZMmt7OOIkRNqH2QEUcRXLdBDXvwTsi5rkYxDxzfrFUkmObQ==}
+
+  '@tracking-log/sdk-js@file:vendor/tracking-log-sdk-js':
+    resolution: {directory: vendor/tracking-log-sdk-js, type: directory}
+    engines: {node: '>=18'}
+    hasBin: true
 
   '@tybys/wasm-util@0.10.4':
     resolution: {integrity: sha512-W3c4gRigFS0T/Ma4qIYF3GDAc5AQdHb1yL5znJT1Zv1YaD9Kitx656wBjvr19qbiosmZT8lWDM5BEMynUqX65A==}
@@ -4671,6 +4679,8 @@ snapshots:
       '@tailwindcss/node': 4.3.3
       '@tailwindcss/oxide': 4.3.3
       tailwindcss: 4.3.3
+
+  '@tracking-log/sdk-js@file:vendor/tracking-log-sdk-js': {}
 
   '@tybys/wasm-util@0.10.4':
     dependencies:
