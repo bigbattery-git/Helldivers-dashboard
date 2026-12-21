@@ -14,7 +14,7 @@ const deferred = (r: RunResults[string]) =>
 
 // The latest run's results, with each slow source taken from the last run that tried it.
 // A fast run skips them, so on its own it would hide a slow failure after one minute and
-// lose the state the next slow run depends on (transient errors, translate `single`).
+// lose the state the next slow run depends on (transient errors).
 export function withSlow(
   latest: RunResults | undefined,
   lastSlow: RunResults | undefined,

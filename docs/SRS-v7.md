@@ -19,13 +19,14 @@ VPS로 옮기면서(ADR 0007) Vercel 함수 한도가 사라졌다. 그래서 15
 | --- | --- | --- |
 | P-01 | 행 밀도가 15배가 되면 의미가 바뀌는 코드를 다시 확인하고 고친다. 대상은 "직전 행", `slot - 1시간` 정확 일치, 기간 제한 없는 시계열 읽기 등이다 | M |
 | P-02 | slot을 둘로 나눈다. `planet_snapshot`·`assignment_snapshot`(+ `campaign`·`planet_effect`·`assignment.last_seen_at`)은 1분 slot(`minuteSlotOf`)을 쓰고, `global_snapshot`·`war_stats_snapshot`·느린 그룹 창은 15분 slot(`slotOf`)을 쓴다. 시계 오차 허용은 두 slot 모두 5초다 | M |
-| P-03 | 느린 그룹(newsFeed, warStats, X, xDeleted, translate, steamPlayers, steamNews)은 15분 창마다 첫 실행에서만 **시도**한다. 시도 여부는 `collection_run.slow_slot`으로 판단한다. 다른 실행에서는 결과에 `skipped`와 이유 `slow group already tried this window`를 남긴다 | M |
+| P-03 | 느린 그룹(newsFeed, warStats, X, xDeleted, steamPlayers, steamNews)은 15분 창마다 첫 실행에서만 **시도**한다. 시도 여부는 `collection_run.slow_slot`으로 판단한다. 다른 실행에서는 결과에 `skipped`와 이유 `slow group already tried this window`를 남긴다 | M |
 | P-04 | 실행은 다음 호출(60초) 전에 끝난다. 앞선 실행이 끝나지 않았으면 뒤 실행은 수집하지 않고 `overlap`으로 응답한다 | M |
 | P-05 | 빠른 실행은 `war`·`assignment`·`collection` 태그만 만료하고 `/`만 예열한다. 느린 실행은 `news`·`stats`·`collection-slow` 태그도 만료하고 `/news`·`/stats`도 예열한다 | M |
 | P-06 | 열린 탭 자동 갱신(SRS v6 A-01)을 다시 정의한다. 홈은 매분 :30에, 하위 페이지는 15분 창 + 2분에 판단한다. 수집이 멈추면 5분에 한 번만 받는다 | M |
 | P-07 | 저장량을 관리한다. 48시간 지난 1분 행은 15분 경계 행만 남긴다. 그래프(30일 진영 비율, MO 추이)는 15분 경계 행만 읽는다 | M |
 | P-08 | "데이터 지연" 배지(30분)와 `/api/health`가 새 주기에서도 맞게 동작한다 | M |
 | P-09 | 커뮤니티 API 폴백(IP당 10초 5회)이 1분 주기에서도 한도 안에 든다 | M |
+| P-10 | 번역(translate)은 매 실행 돌 수 있다. 대기 글이 있을 때만 Gemini를 부르고, 없으면 외부 호출 없이 `skipped`(`nothing pending`)로 남긴다. 이번 15분 창에서 번역이 `error`로 끝났거나 일부 글이 영어로 남았으면(`partial`), 그 창의 나머지 실행은 `skipped`(`failed this window`)로 두고 다음 창에서 다시 시도한다. 하루 최악 호출 수를 예전 수준(약 96회)에 가깝게 둔다 (사용자 결정 2026-12-22) | M |
 
 ## 3. 설계
 
@@ -35,20 +36,29 @@ VPS로 옮기면서(ADR 0007) Vercel 함수 한도가 사라졌다. 그래서 15
 2. 겹침을 확인한다(P-04). 자기보다 id가 작고, 끝나지 않았고, 60초 안에 시작한 실행이 있으면 자기 행을 지우고 `{ overlap: true }`를 돌려준다. 동시에 두 호출이 와도 id가 큰 쪽이 물러나므로 둘 다 돌지 않는다.
 3. 느린 그룹 판정을 한다(P-03). 같은 15분 slot을 `slow_slot`에 가진 다른 실행이 없으면 이번이 느린 실행이다. 판정 직후, 외부 호출 전에 자기 행의 `slow_slot`을 채운다. 그래서 도중에 죽은 실행도 "시도함"으로 센다.
 4. 빠른 그룹을 돈다. 순서는 warInfo(하루 1회, DB 판단) → Status → Assignment다.
-5. 느린 실행이면 이어서 newsFeed → warStats(1시간), X → xDeleted(하루), translate, steamPlayers·steamNews를 돈다. 기존 SRS v3 §5 순서 그대로다.
-6. `finally`에서 결과를 기록하고 실행을 닫는다.
+5. 느린 실행이면 이어서 newsFeed → warStats(1시간), X → xDeleted(하루), steamPlayers·steamNews를 돈다. 기존 SRS v3 §5 순서 그대로다.
+6. translate는 Arrowhead·X 단계가 끝난 뒤 매 실행 판단한다(P-10, 아래 "번역").
+7. `finally`에서 결과를 기록하고 실행을 닫는다.
 
 느린 그룹 판정은 `minute % 15 == 0`이 아니라 DB 기록으로 한다. :00 호출이 빠져도 :01 실행이 그 창의 느린 그룹을 맡는다. 기준이 성공이 아니라 시도라서, X가 실패해도 다음 창(15분 뒤)까지 다시 부르지 않는다.
 
 **직전 결과의 의미.** 빠른 실행의 결과에서 느린 소스는 전부 `skipped`다. 그래서 "직전 실행" 대신 `withSlow(최근 실행, 최근 느린 실행)`을 쓴다(`src/lib/collect/groups.ts`). 느린 소스의 상태는 그 소스를 마지막으로 시도한 실행에서 가져온다. 쓰는 곳은 세 군데다.
 
 - 일시 오류가 두 번 연속일 때 Sentry 보고
-- translate의 `single` 재시도
 - 화면 머리의 실패·폴백 표시(`getLastCollection`)
 
-**번역 확인 결과.** `translatePending`은 대기 중인 글이 없으면 Gemini를 부르기 전에 `{ count: 0 }`을 돌려준다(코드 확인). `single` 재시도는 마지막 느린 실행의 translate가 `error`였을 때 다음 창에서 한 번 일어난다.
+**번역 (P-10).** 처음에는 translate를 느린 그룹에 넣었다. 그러면 빠른 실행에서 들어온 새 영어 주요 명령이 최대 15분 영어로 남아, 예전(같은 실행에서 번역)보다 나빠진다. 그래서 사용자 결정(2026-12-22)으로 매 실행 판단으로 바꿨다.
 
-**새 MO 번역.** 번역은 느린 그룹이다. 그래서 빠른 실행에서 영어로 들어온 새 주요 명령은 다음 느린 실행(최대 15분 뒤)까지 영어로 보인다. 예전 15분 수집에서는 같은 실행에서 번역했다. 사용자가 범위를 확정할 때 translate를 느린 그룹에 넣었다.
+1. 키가 없거나 마감까지 시간이 모자라면 예전처럼 `no key`·`no time`으로 건너뛴다.
+2. 이번 창(15분 slot 시작 − 5초 오차부터)에 translate가 `error`이거나 `partial: true`인 다른 실행이 있으면 `skipped`(`failed this window`)로 둔다. Gemini를 부르지 않는다.
+3. 그 밖에는 `translatePending`을 부른다. 이 함수는 대기 글이 없으면 Gemini를 부르기 전에 `{ count: 0 }`을 돌려준다(코드 확인). 이 경우 결과를 `skipped`(`nothing pending`)로 바꿔 적는다.
+4. 응답 일부가 마크업을 깨뜨려 글이 영어로 남으면(`left > 0`) 결과에 `partial: true`를 붙인다. 남은 글을 매분 다시 보내지 않게 하려는 것이다. 다음 창에서 다시 시도한다.
+5. `single` 재시도는 기존 동작을 유지한다. 기준은 "Gemini를 실제로 부른 마지막 실행"(translate가 `ok` 또는 `error`)이다. 그 실행이 `error`였으면 다음 시도(다음 창의 첫 시도)에서 한 건만 보낸다.
+
+**하루 호출 수.**
+- 실패 쪽: 한 창에서 `error`·`partial`은 최대 한 번이다. 그 뒤 그 창은 멈추므로 실패 호출은 하루 최대 96회다.
+- 성공 쪽: 성공 호출은 대기 글을 줄인다(한 번에 최대 20건). 그래서 성공 호출 수는 새로 들어온 영어 글 수에 비례한다. 새 글이 없는 분에는 호출이 0이다.
+- 예전 15분 수집도 대기 글이 있을 때만 불렀으므로, 평소 호출 수는 예전과 비슷하다. 최악은 실패 96회 + 새 글 수만큼의 성공이다.
 
 **Sentry 보고.** 빠른 실행(창의 첫 실행이 아닌 실행)은 오류를 결과에만 남기고 Sentry로 보내지 않는다. 보고는 그 창의 느린 실행이 기존 규칙(일시 오류는 직전 실행도 실패했을 때, 나머지는 항상)대로 한다. 그러지 않으면 Arrowhead 점검이나 스키마 변경 때 소스당 하루 1,440건이 된다. 묶으면 예전과 같은 최대 96건이다.
 
@@ -168,7 +178,8 @@ Postgres advisory lock은 쓰지 않았다. Prisma가 연결 풀을 써서 세�
 - 단위 테스트를 추가·수정했다.
   - slot 함수: `minuteSlotOf`·`isQuarter`·5초 오차
   - `withSlow`
-  - 실행: 창의 첫 실행, 빠른 실행, 실패한 X 재시도 금지, 겹침, 느린 실행에서만 warInfo 재확인, warStats·Steam 15분 slot, 느린 소스 Sentry·번역 `single`
+  - 실행: 창의 첫 실행, 빠른 실행, 실패한 X 재시도 금지, 겹침, 느린 실행에서만 warInfo 재확인, warStats·Steam 15분 slot, 느린 소스 Sentry
+  - 번역(P-10): 분 실행에서도 호출, 대기 글 없음 → `skipped`, 창 안 실패 뒤 물러남(창 시작 − 5초 기준), 일부 영어로 남음 → `partial`, 다음 창 `single`
   - 갱신 규칙: `due`·판단 시각 정렬·멈춤 백오프
   - 시간당 변화율 기준 행
   - `getLastCollection` 병합
@@ -188,7 +199,7 @@ Postgres advisory lock은 쓰지 않았다. Prisma가 연결 풀을 써서 세�
 
 | 질문 | 결정 |
 | --- | --- |
-| 매분 수집 범위 | Status(행성·캠페인·효과·이벤트)와 v2/Assignment만. 나머지는 15분 창마다 (사용자 확정) |
+| 매분 수집 범위 | Status(행성·캠페인·효과·이벤트)와 v2/Assignment. 번역은 대기 글이 있을 때 매분, 실패하면 그 창은 멈춤(P-10). 나머지는 15분 창마다 (사용자 확정) |
 | 느린 그룹 판정 | `collection_run.slow_slot`으로 "이 창에서 시도했는가"를 판단한다. 성공 기준이 아니다 |
 | 겹침 | 뒤 실행이 물러난다. 행을 지우고 `overlap`으로 응답한다 |
 | 그래프 해상도 | 모든 그래프는 15분 점. 분 데이터는 현재 수치와 시간당 변화율에만 |

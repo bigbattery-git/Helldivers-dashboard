@@ -44,22 +44,42 @@ const now = new Date("2026-10-27T04:00:00Z");
 const quarter = new Date("2026-10-27T04:00:00Z");
 
 // Fresh war info and stats, so the daily and hourly steps are skipped.
-// `running`: unfinished runs before this one; `slowTaken`: runs that took this window's slow group.
+// `running`: unfinished runs before this one; `slowTaken`: runs that took this window's slow group;
+// `translateFailed`: runs in this window whose translation failed or left text English;
+// `lastTried`: translate result of the last run that called Gemini.
 function fakeDb(
   update = vi.fn<(arg: unknown) => Promise<unknown>>(async () => ({})),
-  { running = 0, slowTaken = 0 } = {},
+  {
+    running = 0,
+    slowTaken = 0,
+    translateFailed = 0,
+    lastTried = "ok",
+  }: {
+    running?: number;
+    slowTaken?: number;
+    translateFailed?: number;
+    lastTried?: string;
+  } = {},
 ) {
   const db = {
     collectionRun: {
       create: vi.fn(async () => ({ id: BigInt(1) })),
       delete: vi.fn(async () => ({})),
-      count: vi.fn(async ({ where }: { where: { slowSlot?: Date } }) =>
-        where.slowSlot ? slowTaken : running,
+      count: vi.fn(
+        async ({ where }: { where: { slowSlot?: Date; OR?: unknown } }) =>
+          where.slowSlot ? slowTaken : where.OR ? translateFailed : running,
       ),
       update,
-      findFirst: vi.fn(async (): Promise<{ results: unknown } | null> => ({
-        results: { status: { status: "ok" } },
-      })),
+      findFirst: vi.fn(
+        async (args?: {
+          where?: { OR?: unknown };
+        }): Promise<{ results: unknown } | null> =>
+          args?.where?.OR
+            ? { results: { translate: { status: lastTried } } }
+            : {
+                results: { status: { status: "ok" } },
+              },
+      ),
     },
     war: {
       findFirst: vi.fn(
@@ -110,10 +130,7 @@ describe("optional sources (F-03-6, ADR 0006)", () => {
 
   it("translates one item alone after a failed batch", async () => {
     vi.stubEnv("GEMINI_API_KEY", "k");
-    const { db, client } = fakeDb();
-    db.collectionRun.findFirst.mockResolvedValueOnce({
-      results: { translate: { status: "error" } },
-    });
+    const { client } = fakeDb(undefined, { lastTried: "error" });
     await runCollection(client, now);
     expect(translatePending).toHaveBeenCalledWith(client, now, true);
   });
@@ -305,7 +322,6 @@ describe("collection groups (SRS v7)", () => {
       "warStats",
       "x",
       "xDeleted",
-      "translate",
       "steamPlayers",
       "steamNews",
     ])
@@ -315,11 +331,12 @@ describe("collection groups (SRS v7)", () => {
       collectWarStats,
       collectX,
       checkDeletedX,
-      translatePending,
       collectSteamPlayers,
       collectSteamNews,
     ])
       expect(fn).not.toHaveBeenCalled();
+    // Translation runs every minute too (P-10).
+    expect(translatePending).toHaveBeenCalledWith(client, at, false);
     // Only the close; no slow-group mark.
     expect(db.collectionRun.update).toHaveBeenCalledOnce();
   });
@@ -385,14 +402,9 @@ describe("collection groups (SRS v7)", () => {
     expect(Sentry.captureException).toHaveBeenCalledOnce();
   });
 
-  it("translates one item alone when the last slow run's batch failed", async () => {
+  it("translates one item alone when the last run that called Gemini failed", async () => {
     vi.stubEnv("GEMINI_API_KEY", "k");
-    const { db, client } = fakeDb();
-    db.collectionRun.findFirst
-      .mockResolvedValueOnce({
-        results: { translate: { status: "skipped", reason: SLOW_DONE } },
-      })
-      .mockResolvedValueOnce({ results: { translate: { status: "error" } } });
+    const { client } = fakeDb(undefined, { lastTried: "error" });
     await runCollection(client, now);
     expect(translatePending).toHaveBeenCalledWith(client, now, true);
   });
@@ -408,5 +420,62 @@ describe("collection groups (SRS v7)", () => {
     );
     expect(results.status).toMatchObject({ status: "error" });
     expect(Sentry.captureException).not.toHaveBeenCalled();
+  });
+});
+
+describe("translation every minute (SRS v7 P-10)", () => {
+  const minute = new Date("2026-10-27T04:07:03Z");
+
+  it("records a run without pending text as skipped (no Gemini call)", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "k");
+    vi.mocked(translatePending).mockResolvedValueOnce({ count: 0 } as never);
+    const { client } = fakeDb(undefined, { slowTaken: 1 });
+    const { results } = await runCollection(client, minute);
+    expect(results.translate).toEqual({
+      status: "skipped",
+      reason: "nothing pending",
+    });
+  });
+
+  it("leaves translation alone for the rest of a window where it failed", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "k");
+    const { db, client } = fakeDb(undefined, {
+      slowTaken: 1,
+      translateFailed: 1,
+    });
+    const { results } = await runCollection(client, minute);
+    expect(results.translate).toEqual({
+      status: "skipped",
+      reason: "failed this window",
+    });
+    expect(translatePending).not.toHaveBeenCalled();
+    // Counted from the window start, with the slot's clock-skew margin.
+    const where = db.collectionRun.count.mock.calls.find(
+      ([a]) => a.where.OR,
+    )![0].where as unknown as { startedAt: { gte: Date } };
+    expect(where.startedAt.gte).toEqual(new Date("2026-10-27T03:59:55Z"));
+  });
+
+  it("marks an answer that left text English, so the window backs off", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "k");
+    vi.mocked(translatePending).mockResolvedValueOnce({
+      count: 2,
+      translated: 1,
+      left: 1,
+    } as never);
+    const { client } = fakeDb(undefined, { slowTaken: 1 });
+    const { results } = await runCollection(client, minute);
+    expect(results.translate).toMatchObject({ status: "ok", partial: true });
+  });
+
+  it("tries again in the next window, one item alone", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "k");
+    const { client } = fakeDb(undefined, { lastTried: "error" });
+    await runCollection(client, new Date("2026-10-27T04:15:02Z"));
+    expect(translatePending).toHaveBeenCalledWith(
+      client,
+      new Date("2026-10-27T04:15:02Z"),
+      true,
+    );
   });
 });

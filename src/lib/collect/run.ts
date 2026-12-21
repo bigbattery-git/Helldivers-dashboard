@@ -15,7 +15,7 @@ import {
   translatePending,
 } from "./translate";
 import { SLOW_DONE, withSlow, type RunResults } from "./groups";
-import { minuteSlotOf, slotOf, SourceError } from "./util";
+import { CLOCK_SKEW_MS, minuteSlotOf, slotOf, SourceError } from "./util";
 import { checkDeletedX, collectX } from "./x";
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -25,6 +25,8 @@ const DAY_MS = 24 * HOUR_MS;
 export const DEADLINE_MS = 40_000;
 // An unfinished run younger than this is still working; an older one died without closing.
 const OVERLAP_MS = 60_000;
+// Recorded for translate once it failed or left text English in this window (SRS v7 P-10).
+const BACKED_OFF = "failed this window";
 // Room for the translation writes after the Gemini call.
 const WRITE_MS = 5_000;
 
@@ -212,9 +214,11 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
   };
 
   // After Arrowhead and X, so this run's new English text is translated right away (ADR 0006).
+  // Every run, not only the slow one: a new major order must not stay English for 15 minutes.
+  // Gemini is only called with pending text, and after an error or a partial answer the rest of
+  // the window leaves it alone, so the day's calls stay near the 96 of the 15-minute cadence (SRS v7 P-10).
   const translate = async () => {
-    if (!slow) results.translate = later;
-    else if (!process.env.GEMINI_API_KEY)
+    if (!process.env.GEMINI_API_KEY)
       results.translate = { status: "skipped", reason: "no key" };
     // The Gemini call and its writes must end before the deadline; the next run picks the text up.
     else if (
@@ -222,10 +226,46 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
       DEADLINE_MS - TRANSLATE_TIMEOUT_MS - WRITE_MS
     )
       results.translate = { status: "skipped", reason: "no time" };
+    else if (
+      await db.collectionRun.count({
+        where: {
+          id: { not: run.id },
+          // The window as slotOf counts it: a run a few seconds early belongs to the next one.
+          startedAt: { gte: new Date(quarter.getTime() - CLOCK_SKEW_MS) },
+          OR: [
+            { results: { path: ["translate", "status"], equals: "error" } },
+            { results: { path: ["translate", "partial"], equals: true } },
+          ],
+        },
+      })
+    )
+      results.translate = { status: "skipped", reason: BACKED_OFF };
     else {
-      // After a failed batch, one item alone tells whether it breaks the answer.
-      const single = (await previous).translate?.status === "error";
-      await step("translate", () => translatePending(db, now, single));
+      // After a failed batch, one item alone tells whether it breaks the answer. "Last tried"
+      // skips the runs that had nothing to do or backed off.
+      const lastTried = await db.collectionRun.findFirst({
+        where: {
+          finishedAt: { not: null },
+          OR: [
+            { results: { path: ["translate", "status"], equals: "ok" } },
+            { results: { path: ["translate", "status"], equals: "error" } },
+          ],
+        },
+        orderBy: { startedAt: "desc" },
+        select: { results: true },
+      });
+      const single =
+        (lastTried?.results as RunResults | undefined)?.translate?.status ===
+        "error";
+      await step("translate", async () => {
+        const out = await translatePending(db, now, single);
+        // An item left English (broken markup) would otherwise be retried every minute.
+        return out.left ? { ...out, partial: true } : out;
+      });
+      // No pending text: no Gemini call was made.
+      const r = results.translate;
+      if (r?.status === "ok" && r.count === 0)
+        results.translate = { status: "skipped", reason: "nothing pending" };
     }
   };
 

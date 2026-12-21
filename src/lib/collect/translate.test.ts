@@ -133,7 +133,7 @@ describe("translatePending", () => {
         .parts[0].text,
     );
     expect(sent).toEqual(["Title", "Briefing", "Dispatch", "X post"]);
-    expect(result).toEqual({ count: 4, translated: 2 });
+    expect(result).toEqual({ count: 4, translated: 2, left: 1 });
     expect(tx.mock.calls[0][0]).toEqual([
       {
         op: "assignment",

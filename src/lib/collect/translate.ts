@@ -174,5 +174,10 @@ export async function translatePending(
     return out.every((t): t is string => t !== null) ? [i.save(out)] : [];
   });
   await db.$transaction(writes);
-  return { count: texts.length, translated: writes.length };
+  // `left`: items whose answer broke the markup; they stay pending (SRS v7 P-10 backs off on them).
+  return {
+    count: texts.length,
+    translated: writes.length,
+    left: batch.length - writes.length,
+  };
 }
