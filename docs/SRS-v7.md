@@ -19,11 +19,11 @@ VPS로 옮기면서(ADR 0007) Vercel 함수 한도가 사라졌다. 그래서 15
 | --- | --- | --- |
 | P-01 | 행 밀도가 15배가 되면 의미가 바뀌는 코드를 다시 확인하고 고친다. 대상은 "직전 행", `slot - 1시간` 정확 일치, 기간 제한 없는 시계열 읽기 등이다 | M |
 | P-02 | slot을 둘로 나눈다. `planet_snapshot`·`assignment_snapshot`(+ `campaign`·`planet_effect`·`assignment.last_seen_at`)은 1분 slot(`minuteSlotOf`)을 쓰고, `global_snapshot`·`war_stats_snapshot`·느린 그룹 창은 15분 slot(`slotOf`)을 쓴다. 시계 오차 허용은 두 slot 모두 5초다 | M |
-| P-03 | 느린 그룹(newsFeed, warStats, X, xDeleted, steamPlayers, steamNews)은 15분 창마다 첫 실행에서만 **시도**한다. 시도 여부는 `collection_run.slow_slot`으로 판단한다. 다른 실행에서는 결과에 `skipped`와 이유 `slow group already tried this window`를 남긴다 | M |
+| P-03 | 느린 그룹(newsFeed, warStats, X, xDeleted, steamPlayers, steamNews)은 15분 창마다 첫 실행에서만 **시도**한다. 시도 여부는 `collection_run.slow_slot`(unique)으로 판단한다. 동시에 두 실행이 와도 한 실행만 느린 그룹을 맡는다. 다른 실행에서는 결과에 `skipped`와 이유 `slow group already tried this window`를 남긴다 | M |
 | P-04 | 실행은 다음 호출(60초) 전에 끝난다. 앞선 실행이 끝나지 않았으면 뒤 실행은 수집하지 않고 `overlap`으로 응답한다 | M |
 | P-05 | 빠른 실행은 `war`·`assignment`·`collection` 태그만 만료하고 `/`만 예열한다. 느린 실행은 `news`·`stats`·`collection-slow` 태그도 만료하고 `/news`·`/stats`도 예열한다 | M |
 | P-06 | 열린 탭 자동 갱신(SRS v6 A-01)을 다시 정의한다. 홈은 매분 :30에, 하위 페이지는 15분 창 + 2분에 판단한다. 수집이 멈추면 5분에 한 번만 받는다 | M |
-| P-07 | 저장량을 관리한다. 48시간 지난 1분 행은 15분 경계 행만 남긴다. 그래프(30일 진영 비율, MO 추이)는 15분 경계 행만 읽는다 | M |
+| P-07 | 저장량을 관리한다. 48시간 지난 1분 행은 15분 창마다 처음 저장된 slot의 행만 남긴다. 그래프(30일 진영 비율, MO 추이)도 그 행만 읽는다 | M |
 | P-08 | "데이터 지연" 배지(30분)와 `/api/health`가 새 주기에서도 맞게 동작한다 | M |
 | P-09 | 커뮤니티 API 폴백(IP당 10초 5회)이 1분 주기에서도 한도 안에 든다 | M |
 | P-10 | 번역(translate)은 매 실행 돌 수 있다. 대기 글이 있을 때만 Gemini를 부르고, 없으면 외부 호출 없이 `skipped`(`nothing pending`)로 남긴다. 이번 15분 창에서 번역이 `error`로 끝났거나 일부 글이 영어로 남았으면(`partial`), 그 창의 나머지 실행은 `skipped`(`failed this window`)로 두고 다음 창에서 다시 시도한다. 하루 최악 호출 수를 예전 수준(약 96회)에 가깝게 둔다 (사용자 결정 2026-12-22) | M |
@@ -34,7 +34,10 @@ VPS로 옮기면서(ADR 0007) Vercel 함수 한도가 사라졌다. 그래서 15
 
 1. `collection_run` 행을 만든다.
 2. 겹침을 확인한다(P-04). 자기보다 id가 작고, 끝나지 않았고, 60초 안에 시작한 실행이 있으면 자기 행을 지우고 `{ overlap: true }`를 돌려준다. 동시에 두 호출이 와도 id가 큰 쪽이 물러나므로 둘 다 돌지 않는다.
-3. 느린 그룹 판정을 한다(P-03). 같은 15분 slot을 `slow_slot`에 가진 다른 실행이 없으면 이번이 느린 실행이다. 판정 직후, 외부 호출 전에 자기 행의 `slow_slot`을 채운다. 그래서 도중에 죽은 실행도 "시도함"으로 센다.
+3. 느린 그룹 판정을 한다(P-03). 외부 호출 전에 자기 행의 `slow_slot`에 이번 15분 slot을 쓴다. 쓰기에 성공하면 느린 실행이다. 그래서 도중에 죽은 실행도 "시도함"으로 센다.
+   - `slow_slot`에는 unique 인덱스가 있다. 수동 호출과 cron이 동시에 와서 겹침 검사를 함께 통과해도, 둘째 쓰기는 unique 위반(Prisma `P2002`)이 된다. 그 실행은 빠른 실행으로 돈다.
+   - 평소 분 실행이 매번 unique 위반을 내어 DB 로그에 쌓이지 않게, 먼저 같은 slot이 이미 있는지 센다. 있으면 쓰지 않고 빠른 실행으로 간다.
+   - 마이그레이션 `collection_run_slow_slot_unique`는 인덱스를 만들기 전에 같은 slot의 중복 행을 정리한다. 가장 이른 id만 남기고 나머지는 null로 둔다. 로컬에서 중복 두 행을 넣고 적용해 확인했다.
 4. 빠른 그룹을 돈다. 순서는 warInfo(하루 1회, DB 판단) → Status → Assignment다.
 5. 느린 실행이면 이어서 newsFeed → warStats(1시간), X → xDeleted(하루), steamPlayers·steamNews를 돈다. 기존 SRS v3 §5 순서 그대로다.
 6. translate는 Arrowhead·X 단계가 끝난 뒤 매 실행 판단한다(P-10, 아래 "번역").
@@ -60,7 +63,11 @@ VPS로 옮기면서(ADR 0007) Vercel 함수 한도가 사라졌다. 그래서 15
 - 성공 쪽: 성공 호출은 대기 글을 줄인다(한 번에 최대 20건). 그래서 성공 호출 수는 새로 들어온 영어 글 수에 비례한다. 새 글이 없는 분에는 호출이 0이다.
 - 예전 15분 수집도 대기 글이 있을 때만 불렀으므로, 평소 호출 수는 예전과 비슷하다. 최악은 실패 96회 + 새 글 수만큼의 성공이다.
 
-**Sentry 보고.** 빠른 실행(창의 첫 실행이 아닌 실행)은 오류를 결과에만 남기고 Sentry로 보내지 않는다. 보고는 그 창의 느린 실행이 기존 규칙(일시 오류는 직전 실행도 실패했을 때, 나머지는 항상)대로 한다. 그러지 않으면 Arrowhead 점검이나 스키마 변경 때 소스당 하루 1,440건이 된다. 묶으면 예전과 같은 최대 96건이다.
+**Sentry 보고.** 빠른 실행(창의 첫 실행이 아닌 실행)은 오류를 결과에만 남기고 Sentry로 보내지 않는다. 번역은 예외다.
+- 번역은 오류가 난 창에서 바로 멈추므로 어느 실행에서든 보고한다.
+- 번역의 "직전에도 실패" 판단은 직전 실행이 아니라 Gemini를 실제로 부른 마지막 실행으로 한다. 직전 실행이 `failed this window`로 건너뛰었으면 일시 오류가 영영 보고되지 않기 때문이다.
+
+다른 소스의 보고는 그 창의 느린 실행이 기존 규칙(일시 오류는 직전 실행도 실패했을 때, 나머지는 항상)대로 한다. 그러지 않으면 Arrowhead 점검이나 스키마 변경 때 소스당 하루 1,440건이 된다. 묶으면 예전과 같은 최대 96건이다.
 
 **warInfo 재확인.** 직전 Status 실패로 WarID를 다시 확인하는 일은 느린 실행에서만 한다(P-09). 하루 1회 갱신, 전쟁 행 없음, 행성 0개처럼 DB로 판단하는 조건은 매 실행 그대로 본다.
 
@@ -68,7 +75,7 @@ VPS로 옮기면서(ADR 0007) Vercel 함수 한도가 사라졌다. 그래서 15
 
 | 항목 | 값 | 근거 |
 | --- | --- | --- |
-| `DEADLINE_MS` | 40초 (그대로) | 이후 마감 update(쿼리 타임아웃 10초) + Sentry flush 2초 → 최대 약 52초 |
+| `DEADLINE_MS` | 40초, 호출 시작부터 잰다 | 이후 마감 update(쿼리 타임아웃 10초) + Sentry flush 2초 → 최대 약 52초. 행 생성·겹침 검사·창 판정에 쓴 시간도 이 예산에 들어간다 |
 | 번역 | 시작 시점이 40 − 15 − 5 = 20초를 넘으면 `no time` (그대로) | Gemini 타임아웃 15초 + 쓰기 5초가 마감 안에 든다 |
 | Arrowhead 요청 | 8초 (그대로) | 빠른 실행은 최대 2~4회라 여유가 크다 |
 | 호스트 wget | `-T 55` (새로 정함) | 실행(≤52초)보다 길고 다음 호출(60초)보다 짧다 |
@@ -101,7 +108,9 @@ Postgres advisory lock은 쓰지 않았다. Prisma가 연결 풀을 써서 세�
 | 홈 (`LIVE`) | 1분 | 30초 | 매분 :30 |
 | 뉴스·통계 (`SLOW`) | 15분 | 2분 | 매분 :00, 창 + 2분부터 뒤처짐 |
 
-- **뒤처짐** = 화면의 `startedAt` < `due(now) = floor((now − offset) / period) × period`.
+- **뒤처짐** = 화면의 `startedAt` + 5초 < `due(now) = floor((now − offset) / period) × period`.
+  - 5초는 `slotOf`의 시계 오차 허용과 같다. 앱 시계가 늦어 :59:57에 시작한 느린 실행은 :00 창의 실행이다.
+  - 이 허용이 없으면 `/news`·`/stats` 탭이 그 창 내내 매분 `router.refresh()`를 부른다.
 - **판단 시각을 맞춘다.** 예전처럼 탭을 연 시각부터 60초 간격이면 문제가 생긴다. 타이머가 :10에 돌면 :30에 도착하는 데이터를 다음 판단까지 못 보고, 화면이 최대 2분 늦는다. 그래서 `msToNextCheck`로 매분 offset 초에 판단한다.
 - **수집이 멈췄을 때.** 화면이 `period + 5분`보다 더 뒤처지면 멈춘 것으로 본다. 이때는 5분에 한 번만 받는다(`STALL_RETRY`). SRS v6의 "멈춰도 1분마다" 결정을 바꾼 것이다.
 - 숨긴 탭에서는 받지 않는다(A-02 유지).
@@ -118,14 +127,21 @@ Postgres advisory lock은 쓰지 않았다. Prisma가 연결 풀을 써서 세�
 | `assignment_snapshot` | MO 수 × 96/일 | 최근 48시간은 MO 수 × 1,440/일, 그 뒤는 15분 행 |
 | `collection_run` | 96/일 | 1,440/일 (30일 ≈ 4.3만 행) |
 
-- `scripts/retention.sql`은 48시간 지난 두 스냅샷에서 `extract(epoch from slot)::bigint % 900 <> 0`인 행을 지운다. 분 단위 추출이 아니라 epoch를 써서 세션 타임존과 상관없다.
-- 그래프는 15분 경계 행만 읽는다.
-  - `getOwnerPlayers`는 `$queryRaw`로 경계 행만 합친다(`sum`이 bigint로 와서 `Number`로 바꾼다).
-  - `getAssignmentSeries`는 `isQuarter`로 거른다.
+- **창의 첫 행.** 15분 창은 `extract(epoch from slot)::bigint / 900`으로 나눈다. 분 단위 추출이 아니라 epoch를 써서 세션 타임존과 상관없다. 창마다 남기는 것은 가장 이른 slot의 행이다.
+  - 보통은 :00·:15·:30·:45 행이다.
+  - 그 분의 Status가 실패했거나 실행이 겹쳐 물러났으면 :01처럼 다음 행이 대신한다. 그래서 30일 그래프에 구멍이 나지 않는다.
+- `scripts/retention.sql`은 48시간~7일 전 두 스냅샷에서 창의 첫 행이 아닌 행을 지운다. 7일 하한을 둔 이유는 아래와 같다.
+  - 매일 이미 정리된 날과 새로 하루치만 다시 훑는다. 30일 전체를 훑지 않는다.
+  - cron이 5일까지 빠져도 다음 실행이 따라잡는다.
+  - 더 오래 빠지면 남은 분 행은 30일 삭제 때까지 자리만 차지한다. 읽기는 어차피 창의 첫 행만 쓴다.
+  - 하한에 걸린 창의 첫 행을 찾을 수 있게, 비교용 하위 쿼리는 15분 더 앞에서 시작한다.
+  - 로컬에서 합성 데이터로 확인했다. :00 행이 없는 창에서 :01을 남기고 :02를 지웠다. MO는 주요 명령마다 따로 계산했다.
+- 그래프도 같은 행만 읽는다.
+  - `getOwnerPlayers`는 `$queryRaw`로 창마다 `min(slot)`을 구해 그 행만 합친다(`sum`이 bigint로 와서 `Number`로 바꾼다).
+  - `getAssignmentSeries`는 `firstPerWindow`로 거른다.
   - `getPlayerSeries`는 원래 15분 데이터다.
 - **짧은 구간의 분 단위 추이는 쓰지 않는다(판단).** 24시간 그래프를 분 단위로 그리면 점이 1,440개가 되어 RSC 크기가 15배로 는다. 그래프의 의미(추세)는 15분 점으로 충분하다. 분 데이터는 현재 수치와 시간당 변화율에만 쓴다.
-- 경계 행은 :00·:15·:30·:45 실행이 쓴다. 그 호출이 빠지면 그 점만 비고, 예전 15분 수집에서 한 번 빠질 때와 같다.
-- 스키마 변경은 `collection_run.slow_slot`(timestamptz, 인덱스) 하나다. 기존 테이블에 컬럼만 더한 것이라 RLS 줄은 필요 없다(테이블은 이미 RLS on).
+- 스키마 변경은 `collection_run.slow_slot`(timestamptz, unique) 하나다. 기존 테이블에 컬럼만 더한 것이라 RLS 줄은 필요 없다(테이블은 이미 RLS on).
 
 ### 3.6 1분 밀도에서 다시 확인한 곳 (P-01)
 
@@ -134,8 +150,8 @@ Postgres advisory lock은 쓰지 않았다. Prisma가 연결 풀을 써서 세�
 | `getWarOverview` 시간당 변화율 | `slot − 1시간` 정확 일치 행 | `slot − 1시간` 이하이고 15분 안에 있는 가장 최근 slot을 쓰고, 그 slot의 실제 시각으로 나눈다. 한 분이 빠져도 `perHour`가 null이 되지 않는다. 방어전 시작 비교도 그 slot 기준이다 |
 | `currentOrders` | `slotOf(run.startedAt)` | `minuteSlotOf`. 쓰기(`last_seen_at`)와 같은 함수라야 MO가 사라지지 않는다 |
 | `campaign`·`planet_effect` | 15분 slot | 1분 slot. "최신 slot의 캠페인" 조회는 같은 slot 값을 쓰므로 그대로다 |
-| `getOwnerPlayers` | 기간 안 모든 행 groupBy | 15분 경계 행만 |
-| `getAssignmentSeries` | 기간 제한 없이 모든 행 | 15분 경계 행만 |
+| `getOwnerPlayers` | 기간 안 모든 행 groupBy | 15분 창마다 첫 slot의 행만 |
+| `getAssignmentSeries` | 기간 제한 없이 모든 행 | 15분 창마다 첫 slot의 행만 |
 | warStats 1시간 판정 | `slot − 마지막 slot ≥ 1시간` | 15분 slot 기준(그대로 동작) |
 | 실행 결과 `previous` | 직전에 끝난 실행 | `withSlow` (3.1) |
 | `slotOf` 오차 1분 | :14 호출을 :15로 | 5초. 1분이면 매분 실행에서 :14 실행이 :15 창과 :15 Steam slot을 가져간다 |
@@ -180,7 +196,8 @@ Postgres advisory lock은 쓰지 않았다. Prisma가 연결 풀을 써서 세�
   - `withSlow`
   - 실행: 창의 첫 실행, 빠른 실행, 실패한 X 재시도 금지, 겹침, 느린 실행에서만 warInfo 재확인, warStats·Steam 15분 slot, 느린 소스 Sentry
   - 번역(P-10): 분 실행에서도 호출, 대기 글 없음 → `skipped`, 창 안 실패 뒤 물러남(창 시작 − 5초 기준), 일부 영어로 남음 → `partial`, 다음 창 `single`
-  - 갱신 규칙: `due`·판단 시각 정렬·멈춤 백오프
+  - 갱신 규칙: `due`·판단 시각 정렬·멈춤 백오프·5초 시계 오차
+  - 리뷰 반영: 동시 창 점유(`P2002`) → 빠른 실행, 호출 시작부터 마감, 분 실행 번역 일시 오류 보고, `firstPerWindow`
   - 시간당 변화율 기준 행
   - `getLastCollection` 병합
 - 로컬 Supabase + `pnpm dev`(2026-12-22)로 확인했다. 실행은 X 토큰·Gemini 키를 비우고 했다.
@@ -203,5 +220,5 @@ Postgres advisory lock은 쓰지 않았다. Prisma가 연결 풀을 써서 세�
 | 느린 그룹 판정 | `collection_run.slow_slot`으로 "이 창에서 시도했는가"를 판단한다. 성공 기준이 아니다 |
 | 겹침 | 뒤 실행이 물러난다. 행을 지우고 `overlap`으로 응답한다 |
 | 그래프 해상도 | 모든 그래프는 15분 점. 분 데이터는 현재 수치와 시간당 변화율에만 |
-| 분 행 보존 | 48시간. 그 뒤로는 15분 경계 행만 30일까지 |
+| 분 행 보존 | 48시간. 그 뒤로는 15분 창마다 첫 slot의 행만 30일까지 |
 | 수집이 멈춘 탭 | 5분에 한 번 받는다 |

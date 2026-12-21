@@ -1,3 +1,5 @@
+import { CLOCK_SKEW_MS } from "@/lib/collect/util";
+
 // When an open tab pulls a new render (SRS v6 A-01, redefined by SRS v7 P-06).
 export type Cadence = {
   // How often the page's data changes: every run for the home page, the slow group for the rest.
@@ -28,8 +30,10 @@ export function msToNextCheck(now: number, { offset }: Cadence) {
 }
 
 // True when the page shows an older run than the one that should have landed (A-01).
+// A run that started a few seconds before the slot (lagging app clock) counts for that slot,
+// as slotOf does; otherwise a slow page would refresh every minute for the whole window.
 export function behind(startedAt: string | null, now: number, c: Cadence) {
-  return !startedAt || Date.parse(startedAt) < due(now, c);
+  return !startedAt || Date.parse(startedAt) + CLOCK_SKEW_MS < due(now, c);
 }
 
 // Whether the tab should call router.refresh() now. While the page is more than a few runs

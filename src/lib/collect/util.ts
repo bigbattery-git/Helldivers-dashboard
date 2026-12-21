@@ -19,10 +19,23 @@ export const slotOf = (date: Date) => floorTo(date, SLOT_MS);
 // Start of the 1-minute slot (UTC): planet and major-order snapshots (SRS v7 P-02).
 export const minuteSlotOf = (date: Date) => floorTo(date, MINUTE_MS);
 
-// True for a slot on a 15-minute boundary. Long-range reads and retention keep only these
-// rows, so the newest two days are not 15 times denser than the rest (SRS v7 P-07).
-export const isQuarter = (slot: Date | string) =>
-  new Date(slot).getTime() % SLOT_MS === 0;
+// Rows of the first slot in each 15-minute window. Charts and retention keep only these, so the
+// newest two days are not 15 times denser than the rest (SRS v7 P-07). The first slot, not the
+// :00/:15/:30/:45 one: when that minute's run failed or yielded, the :01 row stands in.
+// The SQL side (stats.ts, retention.sql) groups by `extract(epoch from slot)::bigint / 900`.
+export function firstPerWindow<T>(rows: T[], slotOfRow: (row: T) => Date) {
+  const first = new Map<number, number>();
+  for (const r of rows) {
+    const t = slotOfRow(r).getTime();
+    const w = Math.floor(t / SLOT_MS);
+    if (!(first.get(w)! <= t)) first.set(w, t);
+  }
+  return rows.filter(
+    (r) =>
+      first.get(Math.floor(slotOfRow(r).getTime() / SLOT_MS)) ===
+      slotOfRow(r).getTime(),
+  );
+}
 
 // Arrowhead times are war seconds: real unix seconds = offset + war time.
 export const warTimeToDate = (offsetSec: number, warTime: number) =>

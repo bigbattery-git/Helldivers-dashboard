@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   hasHangul,
-  isQuarter,
+  firstPerWindow,
   minuteSlotOf,
   parseJson,
   slotOf,
@@ -50,14 +50,28 @@ describe("minuteSlotOf", () => {
   });
 });
 
-describe("isQuarter", () => {
-  it.each([
-    ["2026-10-26T07:15:00.000Z", true],
-    ["2026-10-26T07:00:00.000Z", true],
-    ["2026-10-26T07:16:00.000Z", false],
-    ["2026-10-26T07:15:00.001Z", false],
-  ])("%s -> %s", (slot, expected) => {
-    expect(isQuarter(slot)).toBe(expected);
+describe("firstPerWindow", () => {
+  const rows = [
+    "2026-10-26T07:00:00Z",
+    "2026-10-26T07:01:00Z",
+    // 07:15 failed: 07:16 stands in for its window.
+    "2026-10-26T07:16:00Z",
+    "2026-10-26T07:17:00Z",
+    "2026-10-26T07:30:00Z",
+  ].map((s) => ({ slot: new Date(s) }));
+
+  it("keeps the first slot of each 15-minute window", () => {
+    expect(
+      firstPerWindow(rows, (r) => r.slot).map((r) => r.slot.toISOString()),
+    ).toEqual([
+      "2026-10-26T07:00:00.000Z",
+      "2026-10-26T07:16:00.000Z",
+      "2026-10-26T07:30:00.000Z",
+    ]);
+  });
+
+  it("does not depend on row order", () => {
+    expect(firstPerWindow([...rows].reverse(), (r) => r.slot)).toHaveLength(3);
   });
 });
 

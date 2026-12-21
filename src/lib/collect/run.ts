@@ -72,16 +72,23 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
 
   // Tried, not succeeded: a failed slow source waits for the next window, so the billed X
   // call is never repeated every minute. Marked before any call, so a run that dies still counts (P-03).
+  // `slow_slot` is unique: of two runs claiming the window at once, only one write succeeds.
+  // The count first keeps the usual minute run from hitting (and logging) the unique violation.
+  const taken = await db.collectionRun.count({ where: { slowSlot: quarter } });
   const slow =
-    (await db.collectionRun.count({
-      where: { slowSlot: quarter, id: { not: run.id } },
-    })) === 0;
-  if (slow)
-    await db.collectionRun.update({
-      where: { id: run.id },
-      data: { slowSlot: quarter },
-    });
+    !taken &&
+    (await db.collectionRun
+      .update({ where: { id: run.id }, data: { slowSlot: quarter } })
+      .then(
+        () => true,
+        (error: unknown) => {
+          if ((error as { code?: string })?.code === "P2002") return false;
+          throw error;
+        },
+      ));
   const later = { status: "skipped", reason: SLOW_DONE } as const;
+  // Translate status of the last run that called Gemini, set by translate().
+  let translateBefore: string | undefined;
 
   const results: Record<string, SourceResult> = {};
   const lastResults = (where: Prisma.CollectionRunWhereInput) =>
@@ -108,14 +115,16 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
       error: String(error).slice(0, 200),
     };
     // Minute runs only record: a lasting outage would otherwise send 1,440 events a day per
-    // source. The window's slow run reports it, by the rules below (SRS v7 P-01).
-    if (!slow) return;
+    // source. The window's slow run reports it, by the rules below (SRS v7 P-01). Translation
+    // already stops for the window after an error, so it reports from any run (P-10).
+    if (!slow && name !== "translate") return;
     // A one-off outage is only recorded; it is reported once the same source failed the run before too.
-    if (
-      isTransient(error) &&
-      (await previous.catch(() => undefined))?.[name]?.status !== "error"
-    )
-      return;
+    // For translation "before" is the last run that called Gemini, not one that backed off.
+    const before =
+      name === "translate"
+        ? translateBefore
+        : (await previous.catch(() => undefined))?.[name]?.status;
+    if (isTransient(error) && before !== "error") return;
     Sentry.captureException(error, {
       tags: { source: name },
       extra: source?.extra,
@@ -254,9 +263,9 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
         orderBy: { startedAt: "desc" },
         select: { results: true },
       });
-      const single =
-        (lastTried?.results as RunResults | undefined)?.translate?.status ===
-        "error";
+      translateBefore = (lastTried?.results as RunResults | undefined)
+        ?.translate?.status;
+      const single = translateBefore === "error";
       await step("translate", async () => {
         const out = await translatePending(db, now, single);
         // An item left English (broken markup) would otherwise be retried every minute.
@@ -273,12 +282,16 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   // A hung source must not outlive the caller's timeout and leave the run unrecorded.
+  // Counted from the start of the call: the run row and the window checks use the budget too.
   const deadline = new Promise<void>((resolve) => {
-    timer = setTimeout(() => {
-      expired = true;
-      fail("deadline", new Error(`collection exceeded ${DEADLINE_MS}ms`));
-      resolve();
-    }, DEADLINE_MS);
+    timer = setTimeout(
+      () => {
+        expired = true;
+        fail("deadline", new Error(`collection exceeded ${DEADLINE_MS}ms`));
+        resolve();
+      },
+      Math.max(0, DEADLINE_MS - (performance.now() - started)),
+    );
   });
   try {
     await Promise.race([

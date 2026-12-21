@@ -25,6 +25,15 @@ describe("behind (slow pages, 15-minute window + 2 min)", () => {
     expect(behind(startedAt, at(now), SLOW)).toBe(expected);
   });
 
+  it("counts a run a few seconds early (lagging app clock) for its window", () => {
+    expect(
+      behind("2026-10-29T11:59:57Z", at("2026-10-29T12:05:00Z"), SLOW),
+    ).toBe(false);
+    expect(
+      behind("2026-10-29T11:59:50Z", at("2026-10-29T12:05:00Z"), SLOW),
+    ).toBe(true);
+  });
+
   it("treats a page without a run (build shell) as behind", () => {
     expect(behind(null, at("2026-10-29T12:05:00Z"), SLOW)).toBe(true);
   });

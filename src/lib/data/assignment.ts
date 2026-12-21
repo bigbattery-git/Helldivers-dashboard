@@ -1,6 +1,6 @@
 import { cacheLife, cacheTag } from "next/cache";
 import type { PrismaClient } from "@/generated/prisma/client";
-import { isQuarter, minuteSlotOf } from "@/lib/collect/util";
+import { firstPerWindow, minuteSlotOf } from "@/lib/collect/util";
 import { getDb } from "@/lib/db";
 import {
   describeReward,
@@ -81,7 +81,7 @@ export type OrderSeries = {
 };
 
 // Progress of each task of the current major orders over time (F-02-5).
-// Tasks without a countable goal have no line. 15-minute points only, like every chart (SRS v7 P-07):
+// Tasks without a countable goal have no line. One point per 15-minute window, like every chart (SRS v7 P-07):
 // the minute rows of the last two days would make the recent part 15 times denser.
 // Tagged "stats": the stats page refreshes once per window, not every minute (P-05).
 export async function getAssignmentSeries(): Promise<OrderSeries[]> {
@@ -93,12 +93,13 @@ export async function getAssignmentSeries(): Promise<OrderSeries[]> {
   const orders = await currentOrders(db);
   return Promise.all(
     orders.map(async (o) => {
-      const snaps = (
+      const snaps = firstPerWindow(
         await db.assignmentSnapshot.findMany({
           where: { assignmentId: o.id },
           orderBy: { slot: "asc" },
-        })
-      ).filter((s) => isQuarter(s.slot));
+        }),
+        (s) => s.slot,
+      );
       const tasks = (o.tasks as Task[]).flatMap((t, i) => {
         const view = describeTask(t, 0, () => undefined);
         if (!view.goal) return [];

@@ -479,3 +479,59 @@ describe("translation every minute (SRS v7 P-10)", () => {
     );
   });
 });
+
+describe("review fixes (SRS v7)", () => {
+  it("runs as a minute run when another run takes the window at the same time", async () => {
+    // The count saw no claim, but the unique index rejects the second write (P-03).
+    const update = vi.fn<(arg: unknown) => Promise<unknown>>(async (arg) => {
+      if ("slowSlot" in (arg as { data: object }).data)
+        throw Object.assign(new Error("unique"), { code: "P2002" });
+      return {};
+    });
+    const { client } = fakeDb(update);
+    const { slow, results } = await runCollection(client, now);
+    expect(slow).toBe(false);
+    expect(results.steamNews).toEqual({ status: "skipped", reason: SLOW_DONE });
+    expect(collectSteamNews).not.toHaveBeenCalled();
+  });
+
+  it("counts the deadline from the start of the call", async () => {
+    vi.useFakeTimers();
+    vi.mocked(collectSteamNews).mockReturnValueOnce(new Promise(() => {}));
+    const { db, client } = fakeDb();
+    db.collectionRun.create.mockImplementationOnce(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve({ id: BigInt(1) }), 5_000),
+        ),
+    );
+    let done = false;
+    const run = runCollection(client, now).then((r) => {
+      done = true;
+      return r;
+    });
+    await vi.advanceTimersByTimeAsync(DEADLINE_MS);
+    expect(done).toBe(true);
+    expect((await run).results.deadline).toMatchObject({ status: "error" });
+  });
+
+  it("reports a repeated transient translation failure, even from a minute run", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "k");
+    vi.mocked(translatePending).mockRejectedValueOnce(
+      new SourceError("HTTP 503 g", "http", { status: 503 }),
+    );
+    const { client } = fakeDb(undefined, { slowTaken: 1, lastTried: "error" });
+    await runCollection(client, new Date("2026-10-27T04:20:02Z"));
+    expect(Sentry.captureException).toHaveBeenCalledOnce();
+  });
+
+  it("does not report a first transient translation failure", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "k");
+    vi.mocked(translatePending).mockRejectedValueOnce(
+      new SourceError("HTTP 503 g", "http", { status: 503 }),
+    );
+    const { client } = fakeDb(undefined, { slowTaken: 1 });
+    await runCollection(client, new Date("2026-10-27T04:20:02Z"));
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+  });
+});
