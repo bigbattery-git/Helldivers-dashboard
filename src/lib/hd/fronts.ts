@@ -1,3 +1,5 @@
+import { HOUR_MS } from "@/lib/collect/util";
+
 // Front-card selection and ETA (SRS v5 U-03, U-05) and per-faction totals (F-01-4).
 type FrontLike = {
   index: number;
@@ -6,7 +8,6 @@ type FrontLike = {
   progress: number;
 };
 
-const HOUR_MS = 3_600_000;
 const MAX_HOURS = 24 * 365 * 10;
 
 // Defenses always make the cut (top `n` by players if there are more), the rest fill up

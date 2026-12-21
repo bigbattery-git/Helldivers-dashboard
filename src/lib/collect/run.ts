@@ -11,14 +11,20 @@ import {
 } from "./arrowhead";
 import { collectSteamNews, collectSteamPlayers } from "./steam";
 import {
+  pendingTranslations,
   TIMEOUT_MS as TRANSLATE_TIMEOUT_MS,
-  translatePending,
+  translateItems,
 } from "./translate";
-import { SLOW_DONE, withSlow, type RunResults } from "./groups";
-import { CLOCK_SKEW_MS, minuteSlotOf, slotOf, SourceError } from "./util";
+import { lastRun, SLOW_DONE, SLOW_SOURCES, type RunResults } from "./groups";
+import {
+  CLOCK_SKEW_MS,
+  HOUR_MS,
+  minuteSlotOf,
+  slotOf,
+  SourceError,
+} from "./util";
 import { checkDeletedX, collectX } from "./x";
 
-const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 // Leaves room for the closing update (query_timeout 10s) and Sentry flush (2s) inside the
 // host cron's wget timeout (55 s), so a run ends before the next minute's call (SRS v7 P-04).
@@ -46,67 +52,67 @@ const isTransient = (error: unknown) =>
         error.name === "AbortError" ||
         (error instanceof TypeError && error.message === "fetch failed"));
 
+// Opens the run row. It takes the 15-minute window for the slow group when no run has yet:
+// `slow_slot` is unique, so of two runs claiming it at once only one insert succeeds (P-03).
+async function openRun(db: PrismaClient, now: Date, slowSlot: Date | null) {
+  const create = (slowSlot: Date | null) =>
+    db.collectionRun.create({
+      data: { startedAt: now, slowSlot },
+      select: { id: true },
+    });
+  if (!slowSlot) return { id: (await create(null)).id, slow: false };
+  try {
+    return { id: (await create(slowSlot)).id, slow: true };
+  } catch (error) {
+    if ((error as { code?: string })?.code !== "P2002") throw error;
+    return { id: (await create(null)).id, slow: false };
+  }
+}
+
 // One collection pass (SRS v3 §5). Each source is isolated: a failure is recorded and the rest continue (D-08).
 // Called every minute (SRS v7): the war state and major orders always run, the slow group only
 // in the first run of each 15-minute window.
 export async function runCollection(db: PrismaClient, now = new Date()) {
   const started = performance.now();
-  const run = await db.collectionRun.create({ data: { startedAt: now } });
   // Planet and major-order snapshots use the minute; Steam, war stats and the slow group the quarter hour (P-02).
   const slot = minuteSlotOf(now);
   const quarter = slotOf(now);
 
-  // The previous minute's run is still going: leave this minute to it (P-04). The later run
-  // (higher id) is the one that yields, so two calls at once never both run.
-  const running = await db.collectionRun.count({
-    where: {
-      id: { lt: run.id },
-      finishedAt: null,
-      startedAt: { gt: new Date(now.getTime() - OVERLAP_MS) },
-    },
-  });
-  if (running) {
-    await db.collectionRun.delete({ where: { id: run.id } });
-    return { slot, slow: false, overlap: true, results: {} };
-  }
-
-  // Tried, not succeeded: a failed slow source waits for the next window, so the billed X
-  // call is never repeated every minute. Marked before any call, so a run that dies still counts (P-03).
-  // `slow_slot` is unique: of two runs claiming the window at once, only one write succeeds.
-  // The count first keeps the usual minute run from hitting (and logging) the unique violation.
-  const taken = await db.collectionRun.count({ where: { slowSlot: quarter } });
-  const slow =
-    !taken &&
-    (await db.collectionRun
-      .update({ where: { id: run.id }, data: { slowSlot: quarter } })
-      .then(
-        () => true,
-        (error: unknown) => {
-          if ((error as { code?: string })?.code === "P2002") return false;
-          throw error;
-        },
-      ));
-  const later = { status: "skipped", reason: SLOW_DONE } as const;
-  // Translate status of the last run that called Gemini, set by translate().
-  let translateBefore: string | undefined;
+  const [running, taken] = await Promise.all([
+    // The previous minute's run is still going: leave this minute to it (P-04).
+    db.collectionRun.count({
+      where: {
+        finishedAt: null,
+        startedAt: { gt: new Date(now.getTime() - OVERLAP_MS) },
+      },
+    }),
+    // Tried, not succeeded: a failed slow source waits for the next window, so the billed X
+    // call is never repeated every minute. Checked first so the usual minute run does not hit
+    // (and log) the unique violation; openRun settles a race.
+    db.collectionRun.count({ where: { slowSlot: quarter } }),
+  ]);
+  if (running) return { slot, slow: false, overlap: true, results: {} };
+  // Marked on the row before any call, so a run that dies still counts as having tried.
+  const { id, slow } = await openRun(db, now, taken ? null : quarter);
 
   const results: Record<string, SourceResult> = {};
-  const lastResults = (where: Prisma.CollectionRunWhereInput) =>
-    db.collectionRun
-      .findFirst({
-        where: { finishedAt: { not: null }, ...where },
-        orderBy: { startedAt: "desc" },
-        select: { results: true },
-      })
-      .then((r) => r?.results as RunResults | undefined);
+  if (!slow)
+    for (const name of SLOW_SOURCES)
+      results[name] = { status: "skipped", reason: SLOW_DONE };
+  // Only the slow run reads it: the warInfo recheck and Sentry's "failed before too" (minute runs
+  // report nothing). Slow sources come from the last run that tried them (withSlow).
   // Awaited first thing in arrowhead(), so a failure is caught and recorded there.
-  // Slow sources come from the last run that tried them, not the last minute's run.
-  const previous = Promise.all([
-    lastResults({}),
-    lastResults({ slowSlot: { not: null } }),
-  ]).then(([latest, lastSlow]) => withSlow(latest, lastSlow));
+  const previous: Promise<RunResults> = slow
+    ? lastRun(db).then((r) => r?.results ?? {})
+    : Promise.resolve({});
 
-  const fail = async (name: string, error: unknown, ms?: number) => {
+  // `prior`: status of the same source's previous attempt, for the transient-error rule.
+  const fail = async (
+    name: string,
+    error: unknown,
+    ms?: number,
+    prior = async () => (await previous)[name]?.status,
+  ) => {
     const source = error instanceof SourceError ? error : undefined;
     results[name] = {
       status: "error",
@@ -119,12 +125,11 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
     // already stops for the window after an error, so it reports from any run (P-10).
     if (!slow && name !== "translate") return;
     // A one-off outage is only recorded; it is reported once the same source failed the run before too.
-    // For translation "before" is the last run that called Gemini, not one that backed off.
-    const before =
-      name === "translate"
-        ? translateBefore
-        : (await previous.catch(() => undefined))?.[name]?.status;
-    if (isTransient(error) && before !== "error") return;
+    if (
+      isTransient(error) &&
+      (await prior().catch(() => undefined)) !== "error"
+    )
+      return;
     Sentry.captureException(error, {
       tags: { source: name },
       extra: source?.extra,
@@ -137,6 +142,7 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
   const step = async (
     name: string,
     fn: () => Promise<Prisma.InputJsonObject>,
+    prior?: () => Promise<string | undefined>,
   ) => {
     if (expired) return;
     const start = performance.now();
@@ -144,7 +150,7 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
     try {
       results[name] = { status: "ok", ...(await fn()), ms: ms() };
     } catch (error) {
-      await fail(name, error, ms());
+      await fail(name, error, ms(), prior);
     }
   };
 
@@ -166,13 +172,9 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
       war = await db.war.findFirst({ orderBy: { id: "desc" } });
     } else results.warInfo = { status: "skipped" };
     if (!war) {
-      for (const name of [
-        "status",
-        "assignment",
-        ...(slow ? ["newsFeed", "warStats"] : []),
-      ])
-        results[name] = { status: "skipped", reason: "no war row" };
-      if (!slow) results.newsFeed = results.warStats = later;
+      // A minute run keeps its "slow group" reason for newsFeed and warStats.
+      for (const name of ["status", "assignment", "newsFeed", "warStats"])
+        results[name] ??= { status: "skipped", reason: "no war row" };
       return;
     }
 
@@ -186,10 +188,7 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
     };
     await step("status", () => collectStatus(ctx));
     await step("assignment", () => collectAssignments(ctx));
-    if (!slow) {
-      results.newsFeed = results.warStats = later;
-      return;
-    }
+    if (!slow) return;
     await step("newsFeed", () => collectNewsFeed(ctx));
 
     const lastStats = await db.warStatsSnapshot.findFirst({
@@ -202,10 +201,7 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
 
   // X is optional and billed (ADR 0002): without a token the feed simply has no X items (F-03-6).
   const x = async () => {
-    if (!slow) {
-      results.x = results.xDeleted = later;
-      return;
-    }
+    if (!slow) return;
     if (!process.env.X_BEARER_TOKEN) {
       results.x = { status: "skipped", reason: "no token" };
       return;
@@ -227,58 +223,60 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
   // Gemini is only called with pending text, and after an error or a partial answer the rest of
   // the window leaves it alone, so the day's calls stay near the 96 of the 15-minute cadence (SRS v7 P-10).
   const translate = async () => {
-    if (!process.env.GEMINI_API_KEY)
+    if (!process.env.GEMINI_API_KEY) {
       results.translate = { status: "skipped", reason: "no key" };
+      return;
+    }
     // The Gemini call and its writes must end before the deadline; the next run picks the text up.
-    else if (
+    if (
       performance.now() - started >
       DEADLINE_MS - TRANSLATE_TIMEOUT_MS - WRITE_MS
-    )
+    ) {
       results.translate = { status: "skipped", reason: "no time" };
-    else if (
-      await db.collectionRun.count({
-        where: {
-          id: { not: run.id },
-          // The window as slotOf counts it: a run a few seconds early belongs to the next one.
-          startedAt: { gte: new Date(quarter.getTime() - CLOCK_SKEW_MS) },
-          OR: [
-            { results: { path: ["translate", "status"], equals: "error" } },
-            { results: { path: ["translate", "partial"], equals: true } },
-          ],
-        },
-      })
-    )
+      return;
+    }
+    const items = await pendingTranslations(db, now);
+    if (!items.length) {
+      results.translate = { status: "skipped", reason: "nothing pending" };
+      return;
+    }
+    // The last run that called Gemini (ok or error) within a day. Runs that had nothing to do
+    // or backed off record "skipped", so they do not hide it.
+    const last = await db.collectionRun.findFirst({
+      where: {
+        finishedAt: { not: null },
+        startedAt: { gt: new Date(now.getTime() - DAY_MS) },
+        OR: [
+          { results: { path: ["translate", "status"], equals: "ok" } },
+          { results: { path: ["translate", "status"], equals: "error" } },
+        ],
+      },
+      orderBy: { startedAt: "desc" },
+      select: { startedAt: true, results: true },
+    });
+    const tried = (last?.results as RunResults | undefined)?.translate;
+    // Back off for the rest of the window after an error or a partial answer. The window as
+    // slotOf counts it: a run a few seconds early belongs to the next one.
+    if (
+      last &&
+      last.startedAt.getTime() >= quarter.getTime() - CLOCK_SKEW_MS &&
+      (tried?.status === "error" || tried?.partial)
+    ) {
       results.translate = { status: "skipped", reason: BACKED_OFF };
-    else {
-      // After a failed batch, one item alone tells whether it breaks the answer. "Last tried"
-      // skips the runs that had nothing to do or backed off.
-      const lastTried = await db.collectionRun.findFirst({
-        where: {
-          finishedAt: { not: null },
-          OR: [
-            { results: { path: ["translate", "status"], equals: "ok" } },
-            { results: { path: ["translate", "status"], equals: "error" } },
-          ],
-        },
-        orderBy: { startedAt: "desc" },
-        select: { results: true },
-      });
-      translateBefore = (lastTried?.results as RunResults | undefined)
-        ?.translate?.status;
-      const single = translateBefore === "error";
-      await step("translate", async () => {
-        const out = await translatePending(db, now, single);
+      return;
+    }
+    // After a failed batch, one item alone tells whether it breaks the answer.
+    await step(
+      "translate",
+      async () => {
+        const out = await translateItems(db, items, tried?.status === "error");
         // An item left English (broken markup) would otherwise be retried every minute.
         return out.left ? { ...out, partial: true } : out;
-      });
-      // No pending text: no Gemini call was made.
-      const r = results.translate;
-      if (r?.status === "ok" && r.count === 0)
-        results.translate = { status: "skipped", reason: "nothing pending" };
-    }
+      },
+      // For "failed before too": the last Gemini call, not a run that backed off.
+      async () => tried?.status,
+    );
   };
-
-  if (!slow) results.steamPlayers = results.steamNews = later;
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   // A hung source must not outlive the caller's timeout and leave the run unrecorded.
@@ -317,7 +315,7 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
     try {
       // Always close the run, so a crash still leaves which sources finished (D-05).
       await db.collectionRun.update({
-        where: { id: run.id },
+        where: { id },
         data: { finishedAt: new Date(), results },
       });
     } finally {

@@ -1,8 +1,7 @@
+import { HOUR_MS, SLOT_MS } from "@/lib/collect/util";
 import { cacheLife, cacheTag } from "next/cache";
 import { getDb } from "@/lib/db";
 import { isBuildPhase, LIFE } from "./cache";
-
-const HOUR_MS = 3_600_000;
 
 export type PlayerPoint = { slot: string; players: number };
 
@@ -26,6 +25,10 @@ export async function getPlayerSeries(hours: number): Promise<PlayerPoint[]> {
   }));
 }
 
+// Minute rows are thinned by the daily retention once 48 hours old, so up to 72 hours can still
+// be dense (48 h + one day between retention runs).
+const DENSE_MS = 72 * HOUR_MS;
+
 export type OwnerPlayers = { slot: string; owner: number; players: number };
 
 // Players per planet owner for the last `hours`, one slot per 15-minute window, for faction
@@ -43,20 +46,35 @@ export async function getOwnerPlayers(hours: number): Promise<OwnerPlayers[]> {
   });
   if (!last) return [];
   const from = new Date(last.slot.getTime() - hours * HOUR_MS);
-  // The first slot of each 15-minute window (SRS v7 P-07). Epoch seconds, not extract(minute):
-  // independent of the session time zone. sum() is bigint.
+  // One slot per 15-minute window (SRS v7 P-07). Older than DENSE_MS the daily retention has
+  // already left only the window's first slot, so only the newer part needs the per-window
+  // min(slot), which reads every planet row. The split is on a window boundary, so no window
+  // is counted twice. Epoch seconds, not extract(minute): independent of the session time zone.
+  // sum() is bigint.
+  const dense = new Date(
+    Math.max(
+      from.getTime(),
+      Math.floor((last.slot.getTime() - DENSE_MS) / SLOT_MS) * SLOT_MS,
+    ),
+  );
   const rows = await db.$queryRaw<
     { slot: Date; owner: number; players: bigint | null }[]
   >`
     with firsts as (
       select min(slot) as slot
       from planet_snapshot
-      where slot > ${from}
-      group by extract(epoch from slot)::bigint / 900
+      where slot >= ${dense}
+      group by extract(epoch from slot)::bigint / ${SLOT_MS / 1000}
     )
+    select slot, owner, sum(players) as players
+    from planet_snapshot
+    where slot > ${from} and slot < ${dense}
+    group by slot, owner
+    union all
     select p.slot, p.owner, sum(p.players) as players
     from planet_snapshot p
     join firsts f on f.slot = p.slot
+    where p.slot > ${from}
     group by p.slot, p.owner`;
   return rows.map((r) => ({
     slot: r.slot.toISOString(),

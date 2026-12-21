@@ -1,7 +1,8 @@
 import type { z } from "zod";
 
-const SLOT_MS = 15 * 60 * 1000;
-const MINUTE_MS = 60 * 1000;
+export const MINUTE_MS = 60 * 1000;
+export const SLOT_MS = 15 * MINUTE_MS;
+export const HOUR_MS = 60 * MINUTE_MS;
 const USER_AGENT = "helldivers-dashboard (contact: GitHub Bigbattery)";
 
 // A cron call that a lagging app clock reads a little early still gets its own slot.

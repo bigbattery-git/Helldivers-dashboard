@@ -1,4 +1,4 @@
-import { CLOCK_SKEW_MS } from "@/lib/collect/util";
+import { CLOCK_SKEW_MS, MINUTE_MS, SLOT_MS } from "@/lib/collect/util";
 
 // When an open tab pulls a new render (SRS v6 A-01, redefined by SRS v7 P-06).
 export type Cadence = {
@@ -9,12 +9,12 @@ export type Cadence = {
 };
 
 // Home: the war state is collected every minute; a fast run takes a few seconds, the warm-up waits 3 s.
-export const LIVE: Cadence = { period: 60_000, offset: 30_000 };
+export const LIVE: Cadence = { period: MINUTE_MS, offset: 30_000 };
 // News and stats: once per 15-minute window (the first run of it).
-export const SLOW: Cadence = { period: 15 * 60_000, offset: 2 * 60_000 };
+export const SLOW: Cadence = { period: SLOT_MS, offset: 2 * MINUTE_MS };
 
 // Collector down: a visible tab asks at most this often instead of every minute.
-export const STALL_RETRY = 5 * 60_000;
+export const STALL_RETRY = 5 * MINUTE_MS;
 
 // Start of the newest run that should be on screen by `now`. Taken from `now - offset`, so the
 // answer does not depend on where in the minute the tab's timer happens to fire.
@@ -25,8 +25,8 @@ export const due = (now: number, { period, offset }: Cadence) =>
 // home page), so a run is picked up right when it is due, not up to a minute later depending on
 // when the tab was opened.
 export function msToNextCheck(now: number, { offset }: Cadence) {
-  const into = (((now - offset) % 60_000) + 60_000) % 60_000;
-  return 60_000 - into;
+  const into = (((now - offset) % MINUTE_MS) + MINUTE_MS) % MINUTE_MS;
+  return MINUTE_MS - into;
 }
 
 // True when the page shows an older run than the one that should have landed (A-01).

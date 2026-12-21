@@ -1,9 +1,9 @@
+import { HOUR_MS } from "@/lib/collect/util";
+
 // Time series for charts (F-04, F-04-5): 24h shows raw 15-minute slots, 7d/30d average per hour.
 // Callers pass 15-minute points only; minute snapshots are not charted (SRS v7 P-07).
 export type Point = { at: string; value: number };
 export type Range = "24h" | "7d" | "30d";
-
-const HOUR_MS = 3_600_000;
 
 export const RANGES: {
   value: Range;

@@ -32,12 +32,14 @@ VPS로 옮기면서(ADR 0007) Vercel 함수 한도가 사라졌다. 그래서 15
 
 ### 3.1 실행 순서 (`src/lib/collect/run.ts`)
 
-1. `collection_run` 행을 만든다.
-2. 겹침을 확인한다(P-04). 자기보다 id가 작고, 끝나지 않았고, 60초 안에 시작한 실행이 있으면 자기 행을 지우고 `{ overlap: true }`를 돌려준다. 동시에 두 호출이 와도 id가 큰 쪽이 물러나므로 둘 다 돌지 않는다.
-3. 느린 그룹 판정을 한다(P-03). 외부 호출 전에 자기 행의 `slow_slot`에 이번 15분 slot을 쓴다. 쓰기에 성공하면 느린 실행이다. 그래서 도중에 죽은 실행도 "시도함"으로 센다.
-   - `slow_slot`에는 unique 인덱스가 있다. 수동 호출과 cron이 동시에 와서 겹침 검사를 함께 통과해도, 둘째 쓰기는 unique 위반(Prisma `P2002`)이 된다. 그 실행은 빠른 실행으로 돈다.
-   - 평소 분 실행이 매번 unique 위반을 내어 DB 로그에 쌓이지 않게, 먼저 같은 slot이 이미 있는지 센다. 있으면 쓰지 않고 빠른 실행으로 간다.
-   - 마이그레이션 `collection_run_slow_slot_unique`는 인덱스를 만들기 전에 같은 slot의 중복 행을 정리한다. 가장 이른 id만 남기고 나머지는 null로 둔다. 로컬에서 중복 두 행을 넣고 적용해 확인했다.
+1. 두 가지를 함께 센다(DB 왕복 한 번).
+   - 겹침(P-04): 끝나지 않았고 60초 안에 시작한 실행이 있으면 행을 만들지 않고 `{ overlap: true }`를 돌려준다.
+   - 이번 15분 slot을 `slow_slot`에 가진 실행이 이미 있는지.
+2. 행을 만든다(`openRun`). 창이 비어 있었으면 `slow_slot`에 이번 15분 slot을 넣어 만들고, 성공하면 느린 실행이다(P-03). 외부 호출 전에 기록되므로 도중에 죽은 실행도 "시도함"으로 센다.
+   - `slow_slot`에는 unique 인덱스가 있다. 두 실행이 동시에 와서 1의 검사를 함께 통과해도, 둘째 삽입은 unique 위반(Prisma `P2002`)이 된다. 그 실행은 `slow_slot` 없이 행을 만들고 빠른 실행으로 돈다. 그래서 15분 그룹은 하나만 맡는다.
+   - 1에서 먼저 세는 것은 평소 분 실행이 매번 unique 위반을 내어 DB 로그에 쌓이지 않게 하려는 것이다.
+   - 겹침 검사는 행을 만들기 전에 한다. 그래서 두 호출이 같은 순간에 오면 빠른 그룹은 둘 다 돌 수 있다. 이때 스냅샷은 같은 1분 slot이라 `skipDuplicates`로 한 번만 저장되고, 15분 그룹은 위 unique로 하나만 돈다.
+   - 마이그레이션은 `20261222120000_collection_run_slow_slot` 하나다(컬럼 + unique 인덱스). 운영에 배포되기 전에 둘로 나뉘었던 것을 합쳤다.
 4. 빠른 그룹을 돈다. 순서는 warInfo(하루 1회, DB 판단) → Status → Assignment다.
 5. 느린 실행이면 이어서 newsFeed → warStats(1시간), X → xDeleted(하루), steamPlayers·steamNews를 돈다. 기존 SRS v3 §5 순서 그대로다.
 6. translate는 Arrowhead·X 단계가 끝난 뒤 매 실행 판단한다(P-10, 아래 "번역").
@@ -45,7 +47,7 @@ VPS로 옮기면서(ADR 0007) Vercel 함수 한도가 사라졌다. 그래서 15
 
 느린 그룹 판정은 `minute % 15 == 0`이 아니라 DB 기록으로 한다. :00 호출이 빠져도 :01 실행이 그 창의 느린 그룹을 맡는다. 기준이 성공이 아니라 시도라서, X가 실패해도 다음 창(15분 뒤)까지 다시 부르지 않는다.
 
-**직전 결과의 의미.** 빠른 실행의 결과에서 느린 소스는 전부 `skipped`다. 그래서 "직전 실행" 대신 `withSlow(최근 실행, 최근 느린 실행)`을 쓴다(`src/lib/collect/groups.ts`). 느린 소스의 상태는 그 소스를 마지막으로 시도한 실행에서 가져온다. 쓰는 곳은 세 군데다.
+**직전 결과의 의미.** 빠른 실행의 결과에서 느린 소스는 전부 `skipped`다(실행 시작 때 `SLOW_SOURCES`를 한 번 돌며 채운다). 그래서 "직전 실행" 대신 `lastRun()`을 쓴다(`src/lib/collect/groups.ts`). 최근 실행에 `withSlow`로 최근 느린 실행의 느린 소스 상태를 합친 것이다. 느린 소스의 상태는 그 소스를 마지막으로 시도한 실행에서 가져온다. 수집에서는 느린 실행만 이 조회를 한다(분 실행은 Sentry 보고도 warInfo 재확인도 하지 않는다). 쓰는 곳은 두 군데다.
 
 - 일시 오류가 두 번 연속일 때 Sentry 보고
 - 화면 머리의 실패·폴백 표시(`getLastCollection`)
@@ -53,10 +55,12 @@ VPS로 옮기면서(ADR 0007) Vercel 함수 한도가 사라졌다. 그래서 15
 **번역 (P-10).** 처음에는 translate를 느린 그룹에 넣었다. 그러면 빠른 실행에서 들어온 새 영어 주요 명령이 최대 15분 영어로 남아, 예전(같은 실행에서 번역)보다 나빠진다. 그래서 사용자 결정(2026-12-22)으로 매 실행 판단으로 바꿨다.
 
 1. 키가 없거나 마감까지 시간이 모자라면 예전처럼 `no key`·`no time`으로 건너뛴다.
-2. 이번 창(15분 slot 시작 − 5초 오차부터)에 translate가 `error`이거나 `partial: true`인 다른 실행이 있으면 `skipped`(`failed this window`)로 둔다. Gemini를 부르지 않는다.
-3. 그 밖에는 `translatePending`을 부른다. 이 함수는 대기 글이 없으면 Gemini를 부르기 전에 `{ count: 0 }`을 돌려준다(코드 확인). 이 경우 결과를 `skipped`(`nothing pending`)로 바꿔 적는다.
+2. 대기 글을 읽는다(`pendingTranslations`, DB만 읽는다). 없으면 실행 기록 조회 없이 바로 `skipped`(`nothing pending`)다.
+3. 대기 글이 있으면 "Gemini를 실제로 부른 마지막 실행"(translate가 `ok` 또는 `error`, 하루 안)을 한 건 읽는다.
+   - 그 실행이 이번 창(15분 slot 시작 − 5초 오차부터)에 있고 `error`이거나 `partial: true`면 `skipped`(`failed this window`)로 둔다. Gemini를 부르지 않는다.
+   - 그 밖에는 `translateItems`로 번역한다.
 4. 응답 일부가 마크업을 깨뜨려 글이 영어로 남으면(`left > 0`) 결과에 `partial: true`를 붙인다. 남은 글을 매분 다시 보내지 않게 하려는 것이다. 다음 창에서 다시 시도한다.
-5. `single` 재시도는 기존 동작을 유지한다. 기준은 "Gemini를 실제로 부른 마지막 실행"(translate가 `ok` 또는 `error`)이다. 그 실행이 `error`였으면 다음 시도(다음 창의 첫 시도)에서 한 건만 보낸다.
+5. `single` 재시도는 기존 동작을 유지한다. 기준은 3에서 읽은 같은 실행이다. 그 실행이 `error`였으면 다음 시도(다음 창의 첫 시도)에서 한 건만 보낸다. 하루보다 오래된 실패는 보지 않는다.
 
 **하루 호출 수.**
 - 실패 쪽: 한 창에서 `error`·`partial`은 최대 한 번이다. 그 뒤 그 창은 멈추므로 실패 호출은 하루 최대 96회다.
@@ -89,8 +93,8 @@ Postgres advisory lock은 쓰지 않았다. Prisma가 연결 풀을 써서 세�
 | --- | --- | --- |
 | `getWarOverview` | `war` | `/` |
 | `getAssignments` | `assignment` | `/` |
-| `getLastCollection("live")` | `collection` | `/` |
-| `getLastCollection("slow")` | `collection-slow` | `/news`, `/stats` |
+| `getLastCollection(LIVE)` | `collection` | `/` |
+| `getLastCollection(SLOW)` | `collection-slow` | `/news`, `/stats` |
 | `getNews` | `news` | `/`, `/news` |
 | `getPlayerSeries` | `stats` | `/`, `/stats` |
 | `getOwnerPlayers` | `stats` (기존 `war`에서 옮김) | `/stats` |
@@ -137,7 +141,10 @@ Postgres advisory lock은 쓰지 않았다. Prisma가 연결 풀을 써서 세�
   - 하한에 걸린 창의 첫 행을 찾을 수 있게, 비교용 하위 쿼리는 15분 더 앞에서 시작한다.
   - 로컬에서 합성 데이터로 확인했다. :00 행이 없는 창에서 :01을 남기고 :02를 지웠다. MO는 주요 명령마다 따로 계산했다.
 - 그래프도 같은 행만 읽는다.
-  - `getOwnerPlayers`는 `$queryRaw`로 창마다 `min(slot)`을 구해 그 행만 합친다(`sum`이 bigint로 와서 `Number`로 바꾼다).
+  - `getOwnerPlayers`는 `$queryRaw`로 읽는다(`sum`이 bigint로 와서 `Number`로 바꾼다).
+    - 최근 72시간(48시간 + 정리 cron 사이 하루, 15분 경계로 자름)만 창마다 `min(slot)`을 구해 그 행만 합친다.
+    - 그보다 오래된 구간은 정리가 이미 창마다 한 slot만 남겼으므로 그대로 합친다. 30일 전체를 창별로 묶는 비용을 피하려는 것이다.
+    - 정리 cron이 며칠 빠지면 오래된 구간에 분 행이 섞인다. 그 구간은 7일·30일 그래프에서만 보이고, 시간 평균이라 값은 거의 같다.
   - `getAssignmentSeries`는 `firstPerWindow`로 거른다.
   - `getPlayerSeries`는 원래 15분 데이터다.
 - **짧은 구간의 분 단위 추이는 쓰지 않는다(판단).** 24시간 그래프를 분 단위로 그리면 점이 1,440개가 되어 RSC 크기가 15배로 는다. 그래프의 의미(추세)는 15분 점으로 충분하다. 분 데이터는 현재 수치와 시간당 변화율에만 쓴다.
@@ -153,7 +160,7 @@ Postgres advisory lock은 쓰지 않았다. Prisma가 연결 풀을 써서 세�
 | `getOwnerPlayers` | 기간 안 모든 행 groupBy | 15분 창마다 첫 slot의 행만 |
 | `getAssignmentSeries` | 기간 제한 없이 모든 행 | 15분 창마다 첫 slot의 행만 |
 | warStats 1시간 판정 | `slot − 마지막 slot ≥ 1시간` | 15분 slot 기준(그대로 동작) |
-| 실행 결과 `previous` | 직전에 끝난 실행 | `withSlow` (3.1) |
+| 실행 결과 `previous` | 직전에 끝난 실행 | `lastRun()`(`withSlow`), 느린 실행만 (3.1) |
 | `slotOf` 오차 1분 | :14 호출을 :15로 | 5초. 1분이면 매분 실행에서 :14 실행이 :15 창과 :15 Steam slot을 가져간다 |
 | Sentry 보고 | 직전 실행과 비교 | 빠른 실행은 보고하지 않고, 창의 느린 실행이 보고한다 (3.1) |
 

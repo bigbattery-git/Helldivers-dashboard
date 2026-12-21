@@ -1,11 +1,11 @@
+import { HOUR_MS, SLOT_MS } from "@/lib/collect/util";
 import { cacheLife, cacheTag } from "next/cache";
 import { getDb } from "@/lib/db";
 import { defenseProgress, liberation, ratePerHour } from "@/lib/hd/liberation";
 import { isBuildPhase, LIFE } from "./cache";
 
-const HOUR_MS = 3_600_000;
 // How far before "an hour ago" a snapshot may be and still count as the hour-old sample.
-const PACE_GAP_MS = 15 * 60_000;
+const PACE_GAP_MS = SLOT_MS;
 const HUMANS = 1;
 
 export type Front = {

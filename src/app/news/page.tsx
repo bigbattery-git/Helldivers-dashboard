@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { SubpageHeader } from "@/components/hud/SubpageHeader";
 import { type FeedEntry, NewsFeed } from "@/components/news/NewsFeed";
 import { getLastCollection } from "@/lib/data/collection";
+import { SLOW } from "@/lib/hd/refresh";
 import { getNews } from "@/lib/data/news";
 import { newsPreview, steamText } from "@/lib/hd/news";
 import { stripMarkup } from "@/lib/hd/markup";
@@ -12,7 +13,7 @@ export const metadata: Metadata = { title: "뉴스 · Helldivers Dashboard" };
 export default async function NewsPage() {
   const [news, last] = await Promise.all([
     getNews(50),
-    getLastCollection("slow"),
+    getLastCollection(SLOW),
   ]);
   const entries: FeedEntry[] = news.map((n) => {
     const { title } = newsPreview(n);

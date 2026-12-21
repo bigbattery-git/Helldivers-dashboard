@@ -88,14 +88,9 @@ export async function translate(
   );
 }
 
-// Translates what is still English: current major orders, dispatches and X posts.
-// Failed items stay pending, so the next run retries them (D-08). After a failed batch the
-// caller passes `single`: one item alone shows whether it is what breaks every answer.
-export async function translatePending(
-  db: PrismaClient,
-  now: Date,
-  single = false,
-) {
+// What is still English: current major orders, dispatches and X posts. DB reads only, no
+// Gemini call, so the collector can check every minute whether there is anything to do (SRS v7 P-10).
+export async function pendingTranslations(db: PrismaClient, now: Date) {
   const [orders, news] = await Promise.all([
     db.assignment.findMany({
       where: { translation: null, expiresAt: { gt: now } },
@@ -114,7 +109,7 @@ export async function translatePending(
     }),
   ]);
   // The original in `where`: text replaced since it was read keeps no stale translation.
-  const items = [
+  return [
     ...orders.map((o) => {
       const fields = [o.title, o.briefing];
       const where = { id: o.id, title: o.title, briefing: o.briefing };
@@ -148,6 +143,20 @@ export async function translatePending(
       };
     }),
   ].filter((i) => i.texts.length > 0);
+}
+
+export type PendingTranslation = Awaited<
+  ReturnType<typeof pendingTranslations>
+>[number];
+
+// Translates pending items in one Gemini call. Failed items stay pending, so a later run
+// retries them (D-08). After a failed batch the caller passes `single`: one item alone shows
+// whether it is what breaks every answer.
+export async function translateItems(
+  db: PrismaClient,
+  items: PendingTranslation[],
+  single = false,
+) {
   let size = 0;
   const batch = single
     ? items.slice(0, 1)
@@ -180,4 +189,13 @@ export async function translatePending(
     translated: writes.length,
     left: batch.length - writes.length,
   };
+}
+
+// Reads and translates in one go.
+export async function translatePending(
+  db: PrismaClient,
+  now: Date,
+  single = false,
+) {
+  return translateItems(db, await pendingTranslations(db, now), single);
 }
