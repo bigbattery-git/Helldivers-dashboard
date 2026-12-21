@@ -1,10 +1,50 @@
-const PERIOD = 15 * 60_000;
-// After the collector (~10 s) and the page warm-up have finished, with room for clock skew.
-const OFFSET = 2 * 60_000;
+// When an open tab pulls a new render (SRS v6 A-01, redefined by SRS v7 P-06).
+export type Cadence = {
+  // How often the page's data changes: every run for the home page, the slow group for the rest.
+  period: number;
+  // After a run starts: collection, warm-up wait and render are done by then, with clock skew room.
+  offset: number;
+};
 
-// True once the current slot's collection should be on screen (slot + 2 min) but the page
-// still shows an older run (SRS v6 A-01). Epoch time modulo 15 minutes matches the cron's UTC quarter hours.
-export function behind(startedAt: string | null, now: number) {
-  const slot = now - (now % PERIOD);
-  return now - slot >= OFFSET && (!startedAt || Date.parse(startedAt) < slot);
+// Home: the war state is collected every minute; a fast run takes a few seconds, the warm-up waits 3 s.
+export const LIVE: Cadence = { period: 60_000, offset: 30_000 };
+// News and stats: once per 15-minute window (the first run of it).
+export const SLOW: Cadence = { period: 15 * 60_000, offset: 2 * 60_000 };
+
+// Collector down: a visible tab asks at most this often instead of every minute.
+export const STALL_RETRY = 5 * 60_000;
+
+// Start of the newest run that should be on screen by `now`. Taken from `now - offset`, so the
+// answer does not depend on where in the minute the tab's timer happens to fire.
+export const due = (now: number, { period, offset }: Cadence) =>
+  Math.floor((now - offset) / period) * period;
+
+// Wait until the next check: every minute at the cadence's offset into the minute (:30 for the
+// home page), so a run is picked up right when it is due, not up to a minute later depending on
+// when the tab was opened.
+export function msToNextCheck(now: number, { offset }: Cadence) {
+  const into = (((now - offset) % 60_000) + 60_000) % 60_000;
+  return 60_000 - into;
+}
+
+// True when the page shows an older run than the one that should have landed (A-01).
+export function behind(startedAt: string | null, now: number, c: Cadence) {
+  return !startedAt || Date.parse(startedAt) < due(now, c);
+}
+
+// Whether the tab should call router.refresh() now. While the page is more than a few runs
+// behind (the collector is down, so a refresh brings the same data), it retries every
+// STALL_RETRY instead of every minute (P-06).
+export function shouldRefresh(
+  startedAt: string | null,
+  now: number,
+  c: Cadence,
+  lastRefreshAt: number | null,
+) {
+  if (!behind(startedAt, now, c)) return false;
+  const stalled =
+    !startedAt || due(now, c) - Date.parse(startedAt) > c.period + STALL_RETRY;
+  return (
+    !stalled || lastRefreshAt === null || now - lastRefreshAt >= STALL_RETRY
+  );
 }

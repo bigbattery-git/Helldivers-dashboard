@@ -9,7 +9,8 @@ import {
   collectWarStats,
 } from "./arrowhead";
 import { DEADLINE_MS, runCollection } from "./run";
-import { collectSteamNews } from "./steam";
+import { SLOW_DONE } from "./groups";
+import { collectSteamNews, collectSteamPlayers } from "./steam";
 import { translatePending } from "./translate";
 import { SourceError } from "./util";
 import { checkDeletedX, collectX } from "./x";
@@ -40,12 +41,21 @@ vi.mock("./translate", () => ({
 }));
 
 const now = new Date("2026-10-27T04:00:00Z");
+const quarter = new Date("2026-10-27T04:00:00Z");
 
 // Fresh war info and stats, so the daily and hourly steps are skipped.
-function fakeDb(update = vi.fn(async () => ({}))) {
+// `running`: unfinished runs before this one; `slowTaken`: runs that took this window's slow group.
+function fakeDb(
+  update = vi.fn<(arg: unknown) => Promise<unknown>>(async () => ({})),
+  { running = 0, slowTaken = 0 } = {},
+) {
   const db = {
     collectionRun: {
       create: vi.fn(async () => ({ id: BigInt(1) })),
+      delete: vi.fn(async () => ({})),
+      count: vi.fn(async ({ where }: { where: { slowSlot?: Date } }) =>
+        where.slowSlot ? slowTaken : running,
+      ),
       update,
       findFirst: vi.fn(async (): Promise<{ results: unknown } | null> => ({
         results: { status: { status: "ok" } },
@@ -62,7 +72,9 @@ function fakeDb(update = vi.fn(async () => ({}))) {
     },
     planet: { count: vi.fn(async () => 273) },
     warStatsSnapshot: {
-      findFirst: vi.fn(async () => ({ slot: now })),
+      findFirst: vi.fn(async (): Promise<{ slot: Date } | null> => ({
+        slot: now,
+      })),
     },
   };
   return { db, client: db as unknown as PrismaClient };
@@ -122,8 +134,9 @@ describe("optional sources (F-03-6, ADR 0006)", () => {
   it("checks X deletions once a day", async () => {
     vi.stubEnv("X_BEARER_TOKEN", "t");
     const { db, client } = fakeDb();
-    // previous run, then no deletion check in the last 24 hours
+    // previous run and previous slow run, then no deletion check in the last 24 hours
     db.collectionRun.findFirst
+      .mockResolvedValueOnce({ results: {} })
       .mockResolvedValueOnce({ results: {} })
       .mockResolvedValueOnce(null);
     expect((await runCollection(client, now)).results.xDeleted).toMatchObject({
@@ -155,7 +168,13 @@ describe("runCollection", () => {
     const { results } = await done;
     expect(results.deadline).toMatchObject({ status: "error" });
     expect(results.status).toMatchObject({ status: "ok" });
-    expect(db.collectionRun.update).toHaveBeenCalledOnce();
+    // The slow-group mark, then the close.
+    expect(db.collectionRun.update).toHaveBeenCalledTimes(2);
+    expect(db.collectionRun.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ finishedAt: expect.any(Date) }),
+      }),
+    );
     expect(Sentry.flush).toHaveBeenCalledOnce();
   });
 
@@ -244,12 +263,137 @@ describe("runCollection", () => {
   });
 
   it("still flushes Sentry when closing the run fails", async () => {
-    const update = vi.fn(async () => {
-      throw new Error("db down");
+    const update = vi.fn(async (arg: unknown) => {
+      if ("finishedAt" in (arg as { data: object }).data)
+        throw new Error("db down");
+      return {};
     });
     await expect(runCollection(fakeDb(update).client, now)).rejects.toThrow(
       "db down",
     );
     expect(Sentry.flush).toHaveBeenCalledOnce();
+  });
+});
+
+describe("collection groups (SRS v7)", () => {
+  it("marks the window before any call and collects everything in its first run", async () => {
+    const { db, client } = fakeDb();
+    const { slot, slow, results } = await runCollection(client, now);
+    expect(slow).toBe(true);
+    expect(slot).toEqual(now);
+    expect(db.collectionRun.update.mock.calls[0][0]).toEqual({
+      where: { id: BigInt(1) },
+      data: { slowSlot: quarter },
+    });
+    expect(results.steamNews).toMatchObject({ status: "ok" });
+    expect(collectSteamPlayers).toHaveBeenCalledWith(client, quarter);
+  });
+
+  it("collects only the war state and orders once the window's slow group was tried", async () => {
+    vi.stubEnv("X_BEARER_TOKEN", "t");
+    vi.stubEnv("GEMINI_API_KEY", "k");
+    const { db, client } = fakeDb(undefined, { slowTaken: 1 });
+    const at = new Date("2026-10-27T04:07:03Z");
+    const { slot, slow, results } = await runCollection(client, at);
+    expect(slow).toBe(false);
+    // Minute slot for the planet and order snapshots.
+    expect(slot).toEqual(new Date("2026-10-27T04:07:00Z"));
+    expect(results.status).toMatchObject({ status: "ok" });
+    expect(results.assignment).toMatchObject({ status: "ok" });
+    for (const name of [
+      "newsFeed",
+      "warStats",
+      "x",
+      "xDeleted",
+      "translate",
+      "steamPlayers",
+      "steamNews",
+    ])
+      expect(results[name]).toEqual({ status: "skipped", reason: SLOW_DONE });
+    for (const fn of [
+      collectNewsFeed,
+      collectWarStats,
+      collectX,
+      checkDeletedX,
+      translatePending,
+      collectSteamPlayers,
+      collectSteamNews,
+    ])
+      expect(fn).not.toHaveBeenCalled();
+    // Only the close; no slow-group mark.
+    expect(db.collectionRun.update).toHaveBeenCalledOnce();
+  });
+
+  it("does not retry a failed slow source in the same window (billed X)", async () => {
+    vi.stubEnv("X_BEARER_TOKEN", "t");
+    const { db, client } = fakeDb(undefined, { slowTaken: 1 });
+    db.collectionRun.findFirst
+      .mockResolvedValueOnce({ results: { x: { status: "error" } } })
+      .mockResolvedValueOnce({ results: { x: { status: "error" } } });
+    await runCollection(client, new Date("2026-10-27T04:01:02Z"));
+    expect(collectX).not.toHaveBeenCalled();
+  });
+
+  it("yields to an unfinished earlier run", async () => {
+    const { db, client } = fakeDb(undefined, { running: 1 });
+    const out = await runCollection(client, now);
+    expect(out.overlap).toBe(true);
+    expect(db.collectionRun.delete).toHaveBeenCalledWith({
+      where: { id: BigInt(1) },
+    });
+    expect(collectStatus).not.toHaveBeenCalled();
+    expect(db.collectionRun.update).not.toHaveBeenCalled();
+  });
+
+  it("rechecks the war only in the window's slow run", async () => {
+    const { db, client } = fakeDb(undefined, { slowTaken: 1 });
+    db.collectionRun.findFirst.mockResolvedValueOnce({
+      results: { status: { status: "error" } },
+    });
+    const { results } = await runCollection(
+      client,
+      new Date("2026-10-27T04:03:02Z"),
+    );
+    expect(collectWarInfo).not.toHaveBeenCalled();
+    expect(results.warInfo).toEqual({ status: "skipped" });
+  });
+
+  it("writes war stats with the quarter-hour slot", async () => {
+    const { db, client } = fakeDb();
+    db.warStatsSnapshot.findFirst.mockResolvedValueOnce(null);
+    const at = new Date("2026-10-27T04:01:02Z");
+    await runCollection(client, at);
+    expect(vi.mocked(collectWarStats).mock.calls[0][0]).toMatchObject({
+      slot: quarter,
+    });
+    expect(vi.mocked(collectStatus).mock.calls[0][0]).toMatchObject({
+      slot: new Date("2026-10-27T04:01:00Z"),
+    });
+  });
+
+  it("reports a repeated transient slow failure from the last slow run, past minute runs", async () => {
+    const { db, client } = fakeDb();
+    db.collectionRun.findFirst
+      .mockResolvedValueOnce({
+        results: { steamNews: { status: "skipped", reason: SLOW_DONE } },
+      })
+      .mockResolvedValueOnce({ results: { steamNews: { status: "error" } } });
+    vi.mocked(collectSteamNews).mockRejectedValueOnce(
+      new SourceError("HTTP 503 x", "http", { status: 503 }),
+    );
+    await runCollection(client, now);
+    expect(Sentry.captureException).toHaveBeenCalledOnce();
+  });
+
+  it("translates one item alone when the last slow run's batch failed", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "k");
+    const { db, client } = fakeDb();
+    db.collectionRun.findFirst
+      .mockResolvedValueOnce({
+        results: { translate: { status: "skipped", reason: SLOW_DONE } },
+      })
+      .mockResolvedValueOnce({ results: { translate: { status: "error" } } });
+    await runCollection(client, now);
+    expect(translatePending).toHaveBeenCalledWith(client, now, true);
   });
 });

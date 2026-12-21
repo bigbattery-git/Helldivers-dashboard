@@ -10,7 +10,10 @@ export const metadata: Metadata = { title: "뉴스 · Helldivers Dashboard" };
 
 // Unified news feed (SRS v2 F-03): dispatches and Steam posts, newest first.
 export default async function NewsPage() {
-  const [news, last] = await Promise.all([getNews(50), getLastCollection()]);
+  const [news, last] = await Promise.all([
+    getNews(50),
+    getLastCollection("slow"),
+  ]);
   const entries: FeedEntry[] = news.map((n) => {
     const { title } = newsPreview(n);
     const body = n.body ?? "";

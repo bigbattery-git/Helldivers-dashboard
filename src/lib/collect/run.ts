@@ -14,13 +14,17 @@ import {
   TIMEOUT_MS as TRANSLATE_TIMEOUT_MS,
   translatePending,
 } from "./translate";
-import { slotOf, SourceError } from "./util";
+import { SLOW_DONE, withSlow, type RunResults } from "./groups";
+import { minuteSlotOf, slotOf, SourceError } from "./util";
 import { checkDeletedX, collectX } from "./x";
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
-// Leaves room for the closing update (query_timeout 10s) and Sentry flush (2s) inside the 60 s budget the host cron allows a collect.
+// Leaves room for the closing update (query_timeout 10s) and Sentry flush (2s) inside the
+// host cron's wget timeout (55 s), so a run ends before the next minute's call (SRS v7 P-04).
 export const DEADLINE_MS = 40_000;
+// An unfinished run younger than this is still working; an older one died without closing.
+const OVERLAP_MS = 60_000;
 // Room for the translation writes after the Gemini call.
 const WRITE_MS = 5_000;
 
@@ -41,19 +45,57 @@ const isTransient = (error: unknown) =>
         (error instanceof TypeError && error.message === "fetch failed"));
 
 // One collection pass (SRS v3 §5). Each source is isolated: a failure is recorded and the rest continue (D-08).
+// Called every minute (SRS v7): the war state and major orders always run, the slow group only
+// in the first run of each 15-minute window.
 export async function runCollection(db: PrismaClient, now = new Date()) {
   const started = performance.now();
   const run = await db.collectionRun.create({ data: { startedAt: now } });
-  const slot = slotOf(now);
+  // Planet and major-order snapshots use the minute; Steam, war stats and the slow group the quarter hour (P-02).
+  const slot = minuteSlotOf(now);
+  const quarter = slotOf(now);
+
+  // The previous minute's run is still going: leave this minute to it (P-04). The later run
+  // (higher id) is the one that yields, so two calls at once never both run.
+  const running = await db.collectionRun.count({
+    where: {
+      id: { lt: run.id },
+      finishedAt: null,
+      startedAt: { gt: new Date(now.getTime() - OVERLAP_MS) },
+    },
+  });
+  if (running) {
+    await db.collectionRun.delete({ where: { id: run.id } });
+    return { slot, slow: false, overlap: true, results: {} };
+  }
+
+  // Tried, not succeeded: a failed slow source waits for the next window, so the billed X
+  // call is never repeated every minute. Marked before any call, so a run that dies still counts (P-03).
+  const slow =
+    (await db.collectionRun.count({
+      where: { slowSlot: quarter, id: { not: run.id } },
+    })) === 0;
+  if (slow)
+    await db.collectionRun.update({
+      where: { id: run.id },
+      data: { slowSlot: quarter },
+    });
+  const later = { status: "skipped", reason: SLOW_DONE } as const;
+
   const results: Record<string, SourceResult> = {};
+  const lastResults = (where: Prisma.CollectionRunWhereInput) =>
+    db.collectionRun
+      .findFirst({
+        where: { finishedAt: { not: null }, ...where },
+        orderBy: { startedAt: "desc" },
+        select: { results: true },
+      })
+      .then((r) => r?.results as RunResults | undefined);
   // Awaited first thing in arrowhead(), so a failure is caught and recorded there.
-  const previous = db.collectionRun
-    .findFirst({
-      where: { finishedAt: { not: null } },
-      orderBy: { startedAt: "desc" },
-      select: { results: true },
-    })
-    .then((r) => r?.results as Record<string, SourceResult> | undefined);
+  // Slow sources come from the last run that tried them, not the last minute's run.
+  const previous = Promise.all([
+    lastResults({}),
+    lastResults({ slowSlot: { not: null } }),
+  ]).then(([latest, lastSlow]) => withSlow(latest, lastSlow));
 
   const fail = async (name: string, error: unknown, ms?: number) => {
     const source = error instanceof SourceError ? error : undefined;
@@ -95,8 +137,9 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
   // Arrowhead calls stay sequential (one host); Steam runs alongside so a hanging host cannot starve it.
   const arrowhead = async () => {
     const mirror = newMirror();
-    // A failed Status may mean a new war season, so the WarID is checked again.
-    const statusFailed = (await previous)?.status?.status === "error";
+    // A failed Status may mean a new war season, so the WarID is checked again: once per
+    // window, so an outage does not add two mirror calls to every minute (P-09).
+    const statusFailed = slow && (await previous).status?.status === "error";
     // Daily refresh decided from DB state, so a missed slot or the first run still triggers it (D-02).
     let war = await db.war.findFirst({ orderBy: { id: "desc" } });
     if (
@@ -109,8 +152,13 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
       war = await db.war.findFirst({ orderBy: { id: "desc" } });
     } else results.warInfo = { status: "skipped" };
     if (!war) {
-      for (const name of ["status", "assignment", "newsFeed", "warStats"])
+      for (const name of [
+        "status",
+        "assignment",
+        ...(slow ? ["newsFeed", "warStats"] : []),
+      ])
         results[name] = { status: "skipped", reason: "no war row" };
+      if (!slow) results.newsFeed = results.warStats = later;
       return;
     }
 
@@ -124,18 +172,26 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
     };
     await step("status", () => collectStatus(ctx));
     await step("assignment", () => collectAssignments(ctx));
+    if (!slow) {
+      results.newsFeed = results.warStats = later;
+      return;
+    }
     await step("newsFeed", () => collectNewsFeed(ctx));
 
     const lastStats = await db.warStatsSnapshot.findFirst({
       orderBy: { slot: "desc" },
     });
-    if (!lastStats || slot.getTime() - lastStats.slot.getTime() >= HOUR_MS)
-      await step("warStats", () => collectWarStats(ctx));
+    if (!lastStats || quarter.getTime() - lastStats.slot.getTime() >= HOUR_MS)
+      await step("warStats", () => collectWarStats({ ...ctx, slot: quarter }));
     else results.warStats = { status: "skipped" };
   };
 
   // X is optional and billed (ADR 0002): without a token the feed simply has no X items (F-03-6).
   const x = async () => {
+    if (!slow) {
+      results.x = results.xDeleted = later;
+      return;
+    }
     if (!process.env.X_BEARER_TOKEN) {
       results.x = { status: "skipped", reason: "no token" };
       return;
@@ -154,7 +210,8 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
 
   // After Arrowhead and X, so this run's new English text is translated right away (ADR 0006).
   const translate = async () => {
-    if (!process.env.GEMINI_API_KEY)
+    if (!slow) results.translate = later;
+    else if (!process.env.GEMINI_API_KEY)
       results.translate = { status: "skipped", reason: "no key" };
     // The Gemini call and its writes must end before the deadline; the next run picks the text up.
     else if (
@@ -164,10 +221,12 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
       results.translate = { status: "skipped", reason: "no time" };
     else {
       // After a failed batch, one item alone tells whether it breaks the answer.
-      const single = (await previous)?.translate?.status === "error";
+      const single = (await previous).translate?.status === "error";
       await step("translate", () => translatePending(db, now, single));
     }
   };
+
+  if (!slow) results.steamPlayers = results.steamNews = later;
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   // A hung source must not outlive the caller's timeout and leave the run unrecorded.
@@ -188,8 +247,12 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
         ])
           .then(translate)
           .catch((error) => fail("translate", error)),
-        step("steamPlayers", () => collectSteamPlayers(db, slot)),
-        step("steamNews", () => collectSteamNews(db)),
+        ...(slow
+          ? [
+              step("steamPlayers", () => collectSteamPlayers(db, quarter)),
+              step("steamNews", () => collectSteamNews(db)),
+            ]
+          : []),
       ]),
       deadline,
     ]);
@@ -206,5 +269,5 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
       await Sentry.flush(2000);
     }
   }
-  return { slot, results };
+  return { slot, slow, overlap: false, results };
 }

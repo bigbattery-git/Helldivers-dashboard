@@ -6,7 +6,7 @@ import { isKorean, parseJson, SourceError } from "./util";
 // Machine translation of English game text with the Gemini free tier (ADR 0006).
 const API = "https://generativelanguage.googleapis.com/v1beta/models";
 const DEFAULT_MODEL = "gemini-3.5-flash-lite";
-// One request per run: at most 96 a day, far under the free daily quota.
+// One request per slow run (once per 15-minute window, SRS v7): at most 96 a day, far under the free daily quota.
 const BATCH = 20;
 export const TIMEOUT_MS = 15_000;
 

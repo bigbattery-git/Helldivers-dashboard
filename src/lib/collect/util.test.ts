@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   hasHangul,
+  isQuarter,
+  minuteSlotOf,
   parseJson,
   slotOf,
   SourceError,
@@ -18,10 +20,44 @@ describe("slotOf", () => {
     );
   });
 
-  it("gives a call up to a minute early the next slot (clock skew)", () => {
-    expect(slotOf(new Date("2026-10-26T07:14:30.000Z")).toISOString()).toBe(
+  it("gives a call a few seconds early the next slot (clock skew)", () => {
+    expect(slotOf(new Date("2026-10-26T07:14:57.000Z")).toISOString()).toBe(
       "2026-10-26T07:15:00.000Z",
     );
+  });
+
+  it("keeps the 07:14 minute run out of the 07:15 slot", () => {
+    expect(slotOf(new Date("2026-10-26T07:14:02.000Z")).toISOString()).toBe(
+      "2026-10-26T07:00:00.000Z",
+    );
+  });
+});
+
+describe("minuteSlotOf", () => {
+  it("floors to the minute in UTC", () => {
+    expect(
+      minuteSlotOf(new Date("2026-10-26T07:13:04.120Z")).toISOString(),
+    ).toBe("2026-10-26T07:13:00.000Z");
+  });
+
+  it("gives a call a few seconds early the next minute, not one 10 s early", () => {
+    expect(
+      minuteSlotOf(new Date("2026-10-26T07:13:57.000Z")).toISOString(),
+    ).toBe("2026-10-26T07:14:00.000Z");
+    expect(
+      minuteSlotOf(new Date("2026-10-26T07:13:50.000Z")).toISOString(),
+    ).toBe("2026-10-26T07:13:00.000Z");
+  });
+});
+
+describe("isQuarter", () => {
+  it.each([
+    ["2026-10-26T07:15:00.000Z", true],
+    ["2026-10-26T07:00:00.000Z", true],
+    ["2026-10-26T07:16:00.000Z", false],
+    ["2026-10-26T07:15:00.001Z", false],
+  ])("%s -> %s", (slot, expected) => {
+    expect(isQuarter(slot)).toBe(expected);
   });
 });
 

@@ -5,6 +5,8 @@ vi.mock("next/cache", () => ({ cacheLife: () => {}, cacheTag: () => {} }));
 
 const slot = new Date("2026-10-30T09:00:00Z");
 const hourAgo = new Date("2026-10-30T08:00:00Z");
+// Newest snapshot at least an hour old; the collector may have missed 08:00.
+let baseline: Date | null = hourAgo;
 
 const planet = (index: number) => ({
   index,
@@ -34,7 +36,12 @@ const event = (planetIndex: number, startedAt: string) => ({
 
 const db = {
   planetSnapshot: {
-    findFirst: async () => ({ slot }),
+    findFirst: async ({ where }: { where?: { slot: { lte: Date } } }) =>
+      where
+        ? baseline && baseline <= where.slot.lte
+          ? { slot: baseline }
+          : null
+        : { slot },
     findMany: async ({ where }: { where: { slot: Date } }) =>
       where.slot.getTime() === slot.getTime()
         ? [snap(1, 75), snap(2, 75)]
@@ -62,5 +69,22 @@ describe("getWarOverview", () => {
       [1, 0.25, null],
       [2, 0.25, 0.25],
     ]);
+  });
+
+  it("uses the newest snapshot before an hour ago when that minute is missing", async () => {
+    // 10 minutes over an hour: the same 0.25 change is spread over 70 minutes.
+    baseline = new Date("2026-10-30T07:50:00Z");
+    const fronts = (await getWarOverview())!.fronts;
+    expect(fronts.map((f) => [f.index, f.perHour])).toEqual([
+      [1, null],
+      [2, 0.25 / (70 / 60)],
+    ]);
+  });
+
+  it("gives no pace without a snapshot in the hour-old window", async () => {
+    baseline = null;
+    const fronts = (await getWarOverview())!.fronts;
+    expect(fronts.map((f) => f.perHour)).toEqual([null, null]);
+    baseline = hourAgo;
   });
 });

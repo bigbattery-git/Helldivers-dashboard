@@ -4,6 +4,8 @@ import { defenseProgress, liberation, ratePerHour } from "@/lib/hd/liberation";
 import { isBuildPhase, LIFE } from "./cache";
 
 const HOUR_MS = 3_600_000;
+// How far before "an hour ago" a snapshot may be and still count as the hour-old sample.
+const PACE_GAP_MS = 15 * 60_000;
 const HUMANS = 1;
 
 export type Front = {
@@ -45,8 +47,18 @@ export async function getWarOverview(): Promise<WarOverview | null> {
   if (!latest) return null;
   const slot = latest.slot;
   const hourAgo = new Date(slot.getTime() - HOUR_MS);
+  // The newest slot at least an hour old: with a row every minute an exact match misses
+  // whenever one run did (SRS v7 P-01). The pace uses that slot's real time.
+  const baseline = await db.planetSnapshot.findFirst({
+    where: {
+      slot: { lte: hourAgo, gt: new Date(hourAgo.getTime() - PACE_GAP_MS) },
+    },
+    orderBy: { slot: "desc" },
+    select: { slot: true },
+  });
+  const before = baseline?.slot;
 
-  const [war, planets, now, before, campaigns, events, effects] =
+  const [war, planets, now, past, campaigns, events, effects] =
     await Promise.all([
       db.war.findFirst({
         orderBy: { id: "desc" },
@@ -54,7 +66,7 @@ export async function getWarOverview(): Promise<WarOverview | null> {
       }),
       db.planet.findMany({ where: { disabled: false } }),
       db.planetSnapshot.findMany({ where: { slot } }),
-      db.planetSnapshot.findMany({ where: { slot: hourAgo } }),
+      before ? db.planetSnapshot.findMany({ where: { slot: before } }) : [],
       db.campaign.findMany({ where: { lastSeenAt: slot } }),
       db.planetEvent.findMany({
         where: { startedAt: { lte: slot }, expiresAt: { gt: slot } },
@@ -63,7 +75,7 @@ export async function getWarOverview(): Promise<WarOverview | null> {
     ]);
   const planetBy = new Map(planets.map((p) => [p.index, p]));
   const snapBy = new Map(now.map((s) => [s.planetIndex, s]));
-  const prevBy = new Map(before.map((s) => [s.planetIndex, s]));
+  const prevBy = new Map(past.map((s) => [s.planetIndex, s]));
   const eventBy = new Map(events.map((e) => [e.planetIndex, e]));
 
   const progressOf = (
@@ -92,13 +104,13 @@ export async function getWarOverview(): Promise<WarOverview | null> {
         faction: e?.race ?? s.owner,
         players: s.players,
         progress,
-        // A defense younger than an hour has no hour-old event health to compare with.
+        // A defense younger than the baseline has no event health to compare with.
         perHour:
-          prev && !(e && e.startedAt > hourAgo)
+          prev && before && !(e && e.startedAt > before)
             ? ratePerHour(
                 {
                   value: progressOf(prev, p.maxHealth, e?.maxHealth),
-                  at: hourAgo,
+                  at: before,
                 },
                 { value: progress, at: slot },
               )

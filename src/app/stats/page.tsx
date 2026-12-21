@@ -25,7 +25,7 @@ export default async function StatsPage() {
     getOwnerPlayers(DAYS_30),
     getWarStatsPair(),
     getAssignmentSeries(),
-    getLastCollection(),
+    getLastCollection("slow"),
   ]);
   const shares = factionShares(owners);
   const delta = pair ? statsDelta(pair.latest.stats, pair.before.stats) : [];

@@ -1,14 +1,28 @@
 import type { z } from "zod";
 
 const SLOT_MS = 15 * 60 * 1000;
+const MINUTE_MS = 60 * 1000;
 const USER_AGENT = "helldivers-dashboard (contact: GitHub Bigbattery)";
 
-const CLOCK_SKEW_MS = 60 * 1000;
+// A cron call that a lagging app clock reads a little early still gets its own slot.
+// Seconds, not a minute: runs come every minute, so a larger margin would pull the
+// previous minute's run into the next slot (SRS v7 P-02).
+export const CLOCK_SKEW_MS = 5 * 1000;
 
-// Start of the 15-minute slot (UTC) for `date` (SRS v3 D-04).
-// One minute of tolerance: a cron call at :15 that a lagging app clock reads as :14:59 still gets the :15 slot.
-export const slotOf = (date: Date) =>
-  new Date(Math.floor((date.getTime() + CLOCK_SKEW_MS) / SLOT_MS) * SLOT_MS);
+const floorTo = (date: Date, ms: number) =>
+  new Date(Math.floor((date.getTime() + CLOCK_SKEW_MS) / ms) * ms);
+
+// Start of the 15-minute slot (UTC) for `date` (SRS v3 D-04): Steam, war stats and the
+// once-per-window slow group (SRS v7 P-02, P-03).
+export const slotOf = (date: Date) => floorTo(date, SLOT_MS);
+
+// Start of the 1-minute slot (UTC): planet and major-order snapshots (SRS v7 P-02).
+export const minuteSlotOf = (date: Date) => floorTo(date, MINUTE_MS);
+
+// True for a slot on a 15-minute boundary. Long-range reads and retention keep only these
+// rows, so the newest two days are not 15 times denser than the rest (SRS v7 P-07).
+export const isQuarter = (slot: Date | string) =>
+  new Date(slot).getTime() % SLOT_MS === 0;
 
 // Arrowhead times are war seconds: real unix seconds = offset + war time.
 export const warTimeToDate = (offsetSec: number, warTime: number) =>

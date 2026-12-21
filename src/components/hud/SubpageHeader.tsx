@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import type { LastCollection } from "@/lib/data/collection";
 import { formatKst } from "@/lib/hd/format";
+import { SLOW } from "@/lib/hd/refresh";
 import { FallbackBadge } from "./FallbackBadge";
 import { StaleBadge } from "./StaleBadge";
 
@@ -34,7 +35,7 @@ export function SubpageHeader({
           {last ? formatKst(last.startedAt) : "—"}
         </div>
         <div className="flex flex-wrap gap-1">
-          <StaleBadge last={last} />
+          <StaleBadge last={last} cadence={SLOW} />
           <FallbackBadge last={last} />
         </div>
       </div>

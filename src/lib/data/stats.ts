@@ -28,11 +28,13 @@ export async function getPlayerSeries(hours: number): Promise<PlayerPoint[]> {
 
 export type OwnerPlayers = { slot: string; owner: number; players: number };
 
-// Players per planet owner and slot for the last `hours`, for faction shares (F-04-3).
+// Players per planet owner and 15-minute slot for the last `hours`, for faction shares (F-04-3).
+// Minute rows are left out, like every chart (SRS v7 P-07). Tagged "stats", not "war": the
+// stats page refreshes with the slow group, and this 30-day read must not rerun every minute (P-05).
 export async function getOwnerPlayers(hours: number): Promise<OwnerPlayers[]> {
   "use cache";
   cacheLife(LIFE);
-  cacheTag("war");
+  cacheTag("stats");
   if (isBuildPhase()) return [];
   const db = getDb();
   const last = await db.planetSnapshot.findFirst({
@@ -40,15 +42,19 @@ export async function getOwnerPlayers(hours: number): Promise<OwnerPlayers[]> {
     select: { slot: true },
   });
   if (!last) return [];
-  const rows = await db.planetSnapshot.groupBy({
-    by: ["slot", "owner"],
-    where: { slot: { gt: new Date(last.slot.getTime() - hours * HOUR_MS) } },
-    _sum: { players: true },
-  });
+  const from = new Date(last.slot.getTime() - hours * HOUR_MS);
+  // Epoch seconds, not extract(minute): independent of the session time zone. sum() is bigint.
+  const rows = await db.$queryRaw<
+    { slot: Date; owner: number; players: bigint | null }[]
+  >`
+    select slot, owner, sum(players) as players
+    from planet_snapshot
+    where slot > ${from} and extract(epoch from slot)::bigint % 900 = 0
+    group by slot, owner`;
   return rows.map((r) => ({
     slot: r.slot.toISOString(),
     owner: r.owner,
-    players: r._sum.players ?? 0,
+    players: Number(r.players ?? 0),
   }));
 }
 
