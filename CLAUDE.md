@@ -38,7 +38,7 @@
 - 로컬에서는 `DATABASE_URL`·`DIRECT_URL`이 없으면 로컬 Supabase 기본 주소를 쓴다. 프로덕션은 `DATABASE_URL`이 없으면 오류를 낸다. 키 이름은 `.env.example`.
 - 로컬 수집은 스케줄러 없이 수동으로 한다: `pnpm dev`를 띄운 뒤 `curl -X POST -H "Authorization: Bearer $CRON_SECRET" http://localhost:4100/api/collect`.
 - 서버 배포: GitHub Actions(`.github/workflows/image.yml`)가 main 머지 때 ghcr.io 이미지를 굽고, 서버는 `docker compose pull && up -d`로 갱신한다(`bake` 스킬). 마이그레이션은 컨테이너 시작 시 자동 적용된다.
-- 서버 스케줄: 호스트 cron이 15분마다 `docker exec helldivers-dashboard sh -c 'wget ... http://127.0.0.1:3000/api/collect'`로 수집하고, 매일 `docker exec -i helldivers-db psql ... < scripts/retention.sql`로 30일 지난 행을 지운다. 정확한 crontab은 ops 저장소에 있다.
+- 서버 스케줄: 호스트 cron이 매분 `docker exec helldivers-dashboard sh -c 'wget -T 55 ... http://127.0.0.1:3000/api/collect'`로 수집하고([ADR 0008](docs/adr/0008-collection-cadence.md)), 매일 `docker exec -i helldivers-db psql ... < scripts/retention.sql`로 30일 지난 행을 지운다. 정확한 crontab은 ops 저장소에 있다.
 - Prisma 클라이언트는 `src/generated/prisma`에 생성되며(`postinstall`), 커밋하지 않는다.
 - CI(`.github/workflows/ci.yml`): `format:check → lint → typecheck → test → build`.
 
@@ -48,7 +48,8 @@
 
 ```
 Arrowhead API, 커뮤니티 API(폴백), Steam, X
-        │  15분마다 (서버 호스트 cron → docker exec wget → POST /api/collect)
+        │  매분 (서버 호스트 cron → docker exec wget → POST /api/collect)
+        │  전황·주요 명령은 매 실행, 나머지는 15분 창마다 한 번 (SRS v7)
         ▼
 서버 Postgres 17 컨테이너  ← Prisma (src/lib/db.ts)
         │  'use cache' + cacheTag, 수집 후 revalidateTag (P4)
@@ -61,11 +62,11 @@ Next.js 화면 (src/app)
 | `prisma/schema.prisma`, `prisma/migrations/` | DB 스키마와 마이그레이션. 연결 설정은 `prisma.config.ts`. 새 테이블은 같은 마이그레이션에서 `ENABLE ROW LEVEL SECURITY`(정책 없음)로 Supabase Data API를 막는다 (`enable_rls` 참고) |
 | `src/lib/db.ts` | `getDb()` — Prisma 클라이언트(`@prisma/adapter-pg`)를 처음 호출할 때 만든다 |
 | `src/lib/db-url.ts` | DB URL 선택(환경변수 → 로컬 기본값, 프로덕션은 필수) |
-| `src/lib/collect/` | 수집: `run.ts`(소스별 격리 실행·`collection_run` 기록), `arrowhead.ts`·`steam.ts`(zod 검증·저장. Arrowhead가 실패하면 커뮤니티 API `/raw` 미러로 폴백, `COMMUNITY_API_CONTACT` 필요), `auth.ts`(Bearer 검증), `util.ts`(슬롯·전쟁 시간·fetch). 명세는 [SRS v3](docs/SRS-v3.md) |
-| `src/app/api/collect/route.ts` | `POST /api/collect` — Bearer `CRON_SECRET` 검증 후 수집 1회 |
+| `src/lib/collect/` | 수집: `run.ts`(소스별 격리 실행·`collection_run` 기록), `arrowhead.ts`·`steam.ts`(zod 검증·저장. Arrowhead가 실패하면 커뮤니티 API `/raw` 미러로 폴백, `COMMUNITY_API_CONTACT` 필요), `auth.ts`(Bearer 검증), `groups.ts`(빠른·느린 그룹 결과 병합), `util.ts`(1분·15분 슬롯·전쟁 시간·fetch). 명세는 [SRS v3](docs/SRS-v3.md), 주기 분리는 [SRS v7](docs/SRS-v7.md) |
+| `src/app/api/collect/route.ts` | `POST /api/collect` — Bearer `CRON_SECRET` 검증 후 수집 1회. 빠른 실행은 전황·MO 태그와 `/`만, 느린 실행은 전부 갱신 |
 | `src/instrumentation.ts` | `SENTRY_DSN`과 `SENTRY_ENVIRONMENT`가 모두 있을 때만 서버 측 Sentry 초기화 (ADR 0005, 0007). 자체 오류 수집기 tracking-log도 초기화(`TRACKING_LOG_*`가 없으면 아무 일도 안 함, 값은 서버 `.env`) |
 | `vendor/tracking-log-sdk-js/` | tracking-log SDK 빌드 결과 복사본(`file:` 의존성). 손으로 고치지 않고 `tracking-log-connect` 스킬로 다시 복사한다. 브라우저 init은 `instrumentation-client.ts`, 렌더링 오류는 `src/app/global-error.tsx`. 이미지 빌드 때 source map을 올리고 지운다(`Dockerfile`, `image.yml`) |
-| `scripts/retention.sql` | 30일 정리 SQL. 서버 호스트 cron이 `psql`로 실행 |
+| `scripts/retention.sql` | 정리 SQL(48시간 지난 1분 행은 15분 경계만, 30일 지나면 삭제). 서버 호스트 cron이 `psql`로 실행 |
 | `Dockerfile`, `docker-entrypoint.sh` | 배포 이미지(standalone 서버 + 시작 시 마이그레이션용 Prisma CLI `/opt/prisma`) |
 | `src/app/api/health/route.ts` | `GET /api/health` — DB 응답과 마지막 수집 시각. `connection()`으로 요청 시점에만 실행 |
 | `src/instrumentation-client.ts` | 운영 빌드·공개 도메인에서만 PostHog 초기화(`NEXT_PUBLIC_POSTHOG_KEY`). 기능 이벤트는 `src/lib/analytics.ts`의 `track()` |
@@ -112,6 +113,7 @@ Conventional Commits 형식에 한국어 subject를 쓴다.
 | `docs/SRS-v4.md` | P4 화면 구현 설계 (모듈 구조, 캐시 태그, 지도, PR 순서) |
 | `docs/SRS-v5.md` | UI 개편: 행성 상세 삭제, 주요 전선 카드 8개 (U-01~U-05) |
 | `docs/SRS-v6.md` | 열린 탭 자동 갱신: 슬롯 + 2분 뒤 화면이 뒤처져 있으면 1분마다 `router.refresh()`, 수집 뒤 태그 즉시 만료 (A-01~A-04) |
+| `docs/SRS-v7.md` | 수집 주기 분리: 전황·MO 1분, 나머지 15분 창마다 한 번. 1분 slot, 겹침 처리, 캐시 태그 분리, 탭 갱신 재정의, 48시간 뒤 15분 행만 보존 (P-01~P-09) |
 | `docs/CHECKLIST.md` | 단계별 체크리스트. `- [ ]` / `- [x]` |
 | `docs/research/*.md` | P1 조사 결과. 소스마다 SRS §5의 표준 표를 채운다 |
 | `docs/adr/NNNN-<slug>.md` | 결정 기록. `0000-template.md` 형식을 따른다 |

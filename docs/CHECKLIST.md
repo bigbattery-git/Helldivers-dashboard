@@ -257,6 +257,22 @@ P2 남은 항목(E-02 클라우드 DB, E-03 Vercel 연결, E-07 Preview 배포)�
 - [x] 검사 통과 (format·lint·typecheck·test·build, 로컬)
 - [x] 운영 확인: 열어 둔 홈이 x2~x3분에 새 수집 시각으로 바뀌고, 그 요청이 캐시 `HIT` (2026-10-29, PR #18 배포. 04:45 수집 21초 뒤 첫 요청부터 `/`·`/news`·`/stats` 모두 `HIT`·수집 시각 04:45:02(Age 12초, 예열이 렌더). 04:40에 열어 둔 홈이 04:48:39 refresh 한 번으로 "10.29 13:30" → "13:45", 재로드 없음. refresh RSC 응답도 `HIT`·같은 수집 시각 — 로컬 `next start`와 달리 Vercel은 예열이 RSC까지 데움. 브라우저 패널이 숨겨져 있어 타이머는 페이지를 건드릴 때 돌았음)
 
+### 수집 주기 분리 (SRS v7, ADR 0008, 2026-12-22)
+
+요구사항은 [SRS v7](SRS-v7.md)를 따른다.
+- [x] SRS v7·ADR 0008 작성, CLAUDE.md 반영
+- [x] P-01 1분 밀도에서 의미가 바뀌는 곳 재확인 (시간당 변화율 기준 행, `currentOrders` slot, 그래프 읽기)
+- [x] P-02 1분 slot(`minuteSlotOf`)과 15분 slot 분리, 오차 5초
+- [x] P-03 느린 그룹 15분 창마다 1회 시도 (`collection_run.slow_slot` 마이그레이션)
+- [x] P-04 겹친 실행은 뒤 실행이 물러남, 마감 52초 < wget 55초 < 60초
+- [x] P-05 빠른 실행은 `war`·`assignment`·`collection` 태그와 `/`만, 느린 실행은 전부
+- [x] P-06 탭 갱신: 홈 매분 :30, 하위 페이지 창 + 2분, 멈춤 때 5분 간격
+- [x] P-07 48시간 지난 1분 행은 15분 경계만 보존, 그래프는 15분 경계 행만
+- [x] P-08 지연 배지·health 확인, P-09 미러 호출량 계산
+- [x] 검사 통과 (format·lint·typecheck·test·build), 로컬 Supabase 수집 2회 연속 확인 (첫 실행 느린 그룹, 둘째 skipped, 동시 호출 overlap)
+- [ ] **[사용자]** ops 저장소 crontab 수집 줄을 매분(`*`)·`wget -T 55`로 변경 (이미지 배포 뒤)
+- [ ] 운영 확인: 홈 탭이 매분 새 수집 시각으로 바뀌고 `/news`·`/stats`는 15분마다 바뀌는지
+
 ### 배포 (P2 잔여)
 - [x] **[사용자]** E-02 Supabase 새 프로젝트 `helldivers-dashboard`. 일시정지된 기존 프로젝트는 그대로 둔다 (2026-10-27 결정. 생성 화면은 Americas·Europe·Asia-Pacific 일반 리전만 고를 수 있어 시드니 `ap-southeast-2`로 생성됨. 서울로 다시 만들지 않고 시드니 유지, 사용자 결정)
 - [x] E-02 E-03 Vercel 프로젝트 연결(함수 리전은 DB와 같은 Sydney `syd1`, `vercel.json`으로 고정. ADR 0003 "리전 맞춤"), 클라우드 마이그레이션 4개 적용(`prisma migrate deploy`), 배포 `/api/health` 200·`db: ok`. `vercel env pull`은 하지 않음: `.env.local`을 덮어써 로컬 dev가 클라우드 DB를 보게 되므로, 클라우드 대상 명령은 `.env.cloud`(`DIRECT_URL`·`COLLECT_URL`, gitignore)를 `node --env-file=.env.cloud`로 먼저 읽는다
