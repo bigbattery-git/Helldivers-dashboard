@@ -105,6 +105,9 @@ export async function runCollection(db: PrismaClient, now = new Date()) {
       kind: source?.kind,
       error: String(error).slice(0, 200),
     };
+    // Minute runs only record: a lasting outage would otherwise send 1,440 events a day per
+    // source. The window's slow run reports it, by the rules below (SRS v7 P-01).
+    if (!slow) return;
     // A one-off outage is only recorded; it is reported once the same source failed the run before too.
     if (
       isTransient(error) &&

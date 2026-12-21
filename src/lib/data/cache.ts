@@ -6,6 +6,13 @@ import { PHASE_PRODUCTION_BUILD } from "next/constants";
 export const LIVE_TAGS = ["war", "assignment", "collection"] as const;
 export const SLOW_TAGS = ["news", "stats", "collection-slow"] as const;
 
+// Tags to expire and pages to warm after a run: the home page shows the live war state,
+// /news and /stats only change with the slow group.
+export const refreshTargets = (slow: boolean) => ({
+  tags: slow ? [...LIVE_TAGS, ...SLOW_TAGS] : [...LIVE_TAGS],
+  paths: slow ? ["/", "/news", "/stats"] : ["/"],
+});
+
 // Safety net only: the collector expires the tags itself (Q-02).
 export const LIFE = { stale: 300, revalidate: 900, expire: 86_400 };
 

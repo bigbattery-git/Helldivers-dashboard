@@ -45,7 +45,11 @@ export function StaleBadge({
     // Each check lands at the cadence's second of the minute (P-06).
     const tick = () => {
       check();
-      timer = setTimeout(tick, msToNextCheck(Date.now(), cadence));
+      // A few seconds of jitter, so open tabs do not all ask in the same second.
+      timer = setTimeout(
+        tick,
+        msToNextCheck(Date.now(), cadence) + Math.random() * 5_000,
+      );
     };
     tick();
     document.addEventListener("visibilitychange", check);

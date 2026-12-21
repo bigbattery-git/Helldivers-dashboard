@@ -396,4 +396,17 @@ describe("collection groups (SRS v7)", () => {
     await runCollection(client, now);
     expect(translatePending).toHaveBeenCalledWith(client, now, true);
   });
+
+  it("reports nothing from a minute run; the window's slow run does", async () => {
+    const { client } = fakeDb(undefined, { slowTaken: 1 });
+    vi.mocked(collectStatus).mockRejectedValueOnce(
+      new SourceError("bad shape", "validation"),
+    );
+    const { results } = await runCollection(
+      client,
+      new Date("2026-10-27T04:05:02Z"),
+    );
+    expect(results.status).toMatchObject({ status: "error" });
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+  });
 });
