@@ -3,6 +3,7 @@ import { RangeChart } from "@/components/hud/RangeChart";
 import { SubpageHeader } from "@/components/hud/SubpageHeader";
 import { getAssignmentSeries } from "@/lib/data/assignment";
 import { getLastCollection } from "@/lib/data/collection";
+import { SLOW } from "@/lib/hd/refresh";
 import {
   getOwnerPlayers,
   getPlayerSeries,
@@ -25,7 +26,7 @@ export default async function StatsPage() {
     getOwnerPlayers(DAYS_30),
     getWarStatsPair(),
     getAssignmentSeries(),
-    getLastCollection(),
+    getLastCollection(SLOW),
   ]);
   const shares = factionShares(owners);
   const delta = pair ? statsDelta(pair.latest.stats, pair.before.stats) : [];

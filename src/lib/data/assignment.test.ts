@@ -34,4 +34,25 @@ describe("currentOrders", () => {
   it("returns nothing before any ok run", async () => {
     expect(await currentOrders(fakeDb(null))).toEqual([]);
   });
+
+  it("matches a minute run to the minute slot the collector wrote (SRS v7 P-02)", async () => {
+    const minute = {
+      id: BigInt(2),
+      lastSeenAt: new Date("2026-10-30T09:07:00Z"),
+    };
+    const db = {
+      collectionRun: {
+        findFirst: async () => ({
+          startedAt: new Date("2026-10-30T09:07:03Z"),
+        }),
+      },
+      assignment: {
+        findMany: async ({ where }: { where: { lastSeenAt: Date } }) =>
+          [minute].filter(
+            (o) => o.lastSeenAt.getTime() === where.lastSeenAt.getTime(),
+          ),
+      },
+    } as unknown as PrismaClient;
+    expect(await currentOrders(db)).toEqual([minute]);
+  });
 });

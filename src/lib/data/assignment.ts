@@ -1,6 +1,6 @@
 import { cacheLife, cacheTag } from "next/cache";
 import type { PrismaClient } from "@/generated/prisma/client";
-import { slotOf } from "@/lib/collect/util";
+import { firstPerWindow, minuteSlotOf } from "@/lib/collect/util";
 import { getDb } from "@/lib/db";
 import {
   describeReward,
@@ -33,7 +33,8 @@ export async function currentOrders(db: PrismaClient) {
   });
   if (!run) return [];
   return db.assignment.findMany({
-    where: { lastSeenAt: slotOf(run.startedAt) },
+    // Same minute slot the collector wrote `lastSeenAt` with (SRS v7 P-02).
+    where: { lastSeenAt: minuteSlotOf(run.startedAt) },
     orderBy: { startedAt: "asc" },
   });
 }
@@ -80,20 +81,25 @@ export type OrderSeries = {
 };
 
 // Progress of each task of the current major orders over time (F-02-5).
-// Tasks without a countable goal have no line.
+// Tasks without a countable goal have no line. One point per 15-minute window, like every chart (SRS v7 P-07):
+// the minute rows of the last two days would make the recent part 15 times denser.
+// Tagged "stats": the stats page refreshes once per window, not every minute (P-05).
 export async function getAssignmentSeries(): Promise<OrderSeries[]> {
   "use cache";
   cacheLife(LIFE);
-  cacheTag("assignment");
+  cacheTag("stats");
   if (isBuildPhase()) return [];
   const db = getDb();
   const orders = await currentOrders(db);
   return Promise.all(
     orders.map(async (o) => {
-      const snaps = await db.assignmentSnapshot.findMany({
-        where: { assignmentId: o.id },
-        orderBy: { slot: "asc" },
-      });
+      const snaps = firstPerWindow(
+        await db.assignmentSnapshot.findMany({
+          where: { assignmentId: o.id },
+          orderBy: { slot: "asc" },
+        }),
+        (s) => s.slot,
+      );
       const tasks = (o.tasks as Task[]).flatMap((t, i) => {
         const view = describeTask(t, 0, () => undefined);
         if (!view.goal) return [];

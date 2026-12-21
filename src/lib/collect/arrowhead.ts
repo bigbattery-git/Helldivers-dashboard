@@ -301,7 +301,7 @@ export async function collectWarInfo(
   };
 }
 
-// Every slot: planet snapshots, positions, campaigns, defense events, effect intervals.
+// Every run (each minute, SRS v7): planet snapshots, positions, campaigns, defense events, effect intervals.
 export async function collectStatus(ctx: CollectContext) {
   const { db, slot } = ctx;
   const {
@@ -438,7 +438,7 @@ function requireOffset(ctx: CollectContext) {
   return ctx.offset;
 }
 
-// Every slot: major orders in ko-KR (SRS v3 D-12).
+// Every run (each minute, SRS v7): major orders in ko-KR (SRS v3 D-12).
 export async function collectAssignments(ctx: CollectContext) {
   const offset = requireOffset(ctx);
   const { data, date, fallback } = await get(
@@ -517,7 +517,7 @@ export function dispatchText(
     : { bodyEn: message };
 }
 
-// Every slot: last 7 days of dispatches, re-fetched to pick up late translations.
+// Once per 15-minute window (slow group, SRS v7): last 7 days of dispatches, re-fetched to pick up late translations.
 export async function collectNewsFeed(ctx: CollectContext) {
   const offset = requireOffset(ctx);
   const from = Math.floor(ctx.now.getTime() / 1000) - offset - WEEK_SEC;

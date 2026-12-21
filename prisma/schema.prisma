@@ -14,6 +14,9 @@ model CollectionRun {
   startedAt  DateTime  @default(now()) @map("started_at") @db.Timestamptz
   finishedAt DateTime? @map("finished_at") @db.Timestamptz
   results    Json      @default("{}")
+  // 15-minute window this run took the slow group for, written before any of its calls (SRS v7 P-03).
+  // Unique, so two runs at once cannot both take the window.
+  slowSlot   DateTime? @unique @map("slow_slot") @db.Timestamptz
 
   @@index([startedAt])
   @@map("collection_run")

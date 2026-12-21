@@ -1,5 +1,7 @@
 import { cacheLife, cacheTag } from "next/cache";
+import { lastRun } from "@/lib/collect/groups";
 import { getDb } from "@/lib/db";
+import { type Cadence, LIVE } from "@/lib/hd/refresh";
 import { isBuildPhase, LIFE } from "./cache";
 
 export type LastCollection = {
@@ -13,34 +15,32 @@ export type LastCollection = {
   fallback: string[];
 };
 
-// Last finished collection run (F-05-1, D-05).
-export async function getLastCollection(): Promise<LastCollection | null> {
+// Last finished collection run (F-05-1, D-05). LIVE for the home page, which refreshes every
+// minute; SLOW for /news and /stats, which only refresh with the slow group (SRS v7 P-05).
+export async function getLastCollection(
+  cadence: Cadence = LIVE,
+): Promise<LastCollection | null> {
   "use cache";
   cacheLife(LIFE);
-  cacheTag("collection");
+  cacheTag(cadence.period === LIVE.period ? "collection" : "collection-slow");
   if (isBuildPhase()) return null;
-  const run = await getDb().collectionRun.findFirst({
-    where: { finishedAt: { not: null } },
-    orderBy: { startedAt: "desc" },
-    select: { startedAt: true, results: true },
-  });
-  if (!run) return null;
-  const results = run.results as Record<
-    string,
-    { status?: string; fallback?: boolean }
-  >;
+  const db = getDb();
+  // A minute run skips the slow sources: their state comes from the last run that tried them.
+  const last = await lastRun(db);
+  if (!last) return null;
+  const { results } = last;
   const keys = Object.keys(results);
   // Runs keep finishing while Arrowhead and the mirror fail, so the run time alone hides old data.
   const dataRun =
     results.status?.status === "ok"
-      ? run
-      : await getDb().collectionRun.findFirst({
+      ? last
+      : await db.collectionRun.findFirst({
           where: { results: { path: ["status", "status"], equals: "ok" } },
           orderBy: { startedAt: "desc" },
           select: { startedAt: true },
         });
   return {
-    startedAt: run.startedAt.toISOString(),
+    startedAt: last.startedAt.toISOString(),
     dataAt: dataRun?.startedAt.toISOString() ?? null,
     failed: keys.filter((k) => results[k]?.status === "error"),
     fallback: keys.filter((k) => results[k]?.fallback === true),

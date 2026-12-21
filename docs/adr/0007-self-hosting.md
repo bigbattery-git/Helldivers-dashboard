@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 상태 | 채택 |
+| 상태 | 채택 (수집 주기 15분은 [ADR 0008](0008-collection-cadence.md)이 매분 호출로 대체) |
 | 날짜 | 2026-12-05 |
 | 관련 요구사항 | E-02, E-03, D-06, D-11, Q-05 / [ADR 0003](0003-database-and-orm.md)의 Supabase, [ADR 0004](0004-scheduler.md)의 pg_cron을 대체 |
 

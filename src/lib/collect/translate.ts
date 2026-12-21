@@ -6,7 +6,7 @@ import { isKorean, parseJson, SourceError } from "./util";
 // Machine translation of English game text with the Gemini free tier (ADR 0006).
 const API = "https://generativelanguage.googleapis.com/v1beta/models";
 const DEFAULT_MODEL = "gemini-3.5-flash-lite";
-// One request per run: at most 96 a day, far under the free daily quota.
+// One request per slow run (once per 15-minute window, SRS v7): at most 96 a day, far under the free daily quota.
 const BATCH = 20;
 export const TIMEOUT_MS = 15_000;
 
@@ -88,14 +88,9 @@ export async function translate(
   );
 }
 
-// Translates what is still English: current major orders, dispatches and X posts.
-// Failed items stay pending, so the next run retries them (D-08). After a failed batch the
-// caller passes `single`: one item alone shows whether it is what breaks every answer.
-export async function translatePending(
-  db: PrismaClient,
-  now: Date,
-  single = false,
-) {
+// What is still English: current major orders, dispatches and X posts. DB reads only, no
+// Gemini call, so the collector can check every minute whether there is anything to do (SRS v7 P-10).
+export async function pendingTranslations(db: PrismaClient, now: Date) {
   const [orders, news] = await Promise.all([
     db.assignment.findMany({
       where: { translation: null, expiresAt: { gt: now } },
@@ -114,7 +109,7 @@ export async function translatePending(
     }),
   ]);
   // The original in `where`: text replaced since it was read keeps no stale translation.
-  const items = [
+  return [
     ...orders.map((o) => {
       const fields = [o.title, o.briefing];
       const where = { id: o.id, title: o.title, briefing: o.briefing };
@@ -148,6 +143,20 @@ export async function translatePending(
       };
     }),
   ].filter((i) => i.texts.length > 0);
+}
+
+export type PendingTranslation = Awaited<
+  ReturnType<typeof pendingTranslations>
+>[number];
+
+// Translates pending items in one Gemini call. Failed items stay pending, so a later run
+// retries them (D-08). After a failed batch the caller passes `single`: one item alone shows
+// whether it is what breaks every answer.
+export async function translateItems(
+  db: PrismaClient,
+  items: PendingTranslation[],
+  single = false,
+) {
   let size = 0;
   const batch = single
     ? items.slice(0, 1)
@@ -174,5 +183,19 @@ export async function translatePending(
     return out.every((t): t is string => t !== null) ? [i.save(out)] : [];
   });
   await db.$transaction(writes);
-  return { count: texts.length, translated: writes.length };
+  // `left`: items whose answer broke the markup; they stay pending (SRS v7 P-10 backs off on them).
+  return {
+    count: texts.length,
+    translated: writes.length,
+    left: batch.length - writes.length,
+  };
+}
+
+// Reads and translates in one go.
+export async function translatePending(
+  db: PrismaClient,
+  now: Date,
+  single = false,
+) {
+  return translateItems(db, await pendingTranslations(db, now), single);
 }
