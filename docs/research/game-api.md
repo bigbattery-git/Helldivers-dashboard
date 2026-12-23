@@ -342,7 +342,7 @@ C(`helldivers-2/json`, MIT, 마지막 커밋 2026-08-16)의 표를 로컬 DB에 
 | --- | --- |
 | `type.json` | 2 Extract, 3 Eradicate, 7 CompleteMissions, 9 CompleteOperations, 11 Liberation, 12 Defense, 13 Control, 15 Expand |
 | `valueTypes.json` | 1 race, 2 unknown, 3 goal, 4 unit_id, 5 item_id, 9 difficulty, 11 location_type, 12 location_index |
-| `values.json` | `location_type` 2 = 행성 index (이것뿐) |
+| `values.json` | `location_type` 2 = 행성 index (이것뿐). 실측(2026-12-08~25 MO 4개)의 행성 과제는 모두 `location_type` **1**에 실제 행성 index를 썼다. 1의 공식 뜻은 미확인이라 1과 2를 모두 행성으로 읽는다 |
 | `factions.json` | 1 Humans, 2 Terminids, 3 Automaton, 4 Illuminate |
 | `reward/type.json` | 1 Medals (이것뿐) |
 

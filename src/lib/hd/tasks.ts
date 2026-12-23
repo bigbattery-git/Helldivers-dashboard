@@ -2,7 +2,7 @@ import { formatNumber } from "./format";
 import { factionOf } from "./terms";
 
 // Major order tasks (F-02-2). Tables from helldivers-2/json (MIT), checked against live data
-// in docs/research/game-api.md "해석 표 검증". Only type 3 has been seen live so far.
+// in docs/research/game-api.md "해석 표 검증". Types 3 and 13 have been seen live so far.
 export type Task = { type: number; values: number[]; valueTypes: number[] };
 export type Reward = { type: number; amount: number };
 
@@ -15,7 +15,9 @@ const VT = {
   locationType: 11,
   locationIndex: 12,
 };
-const LOCATION_PLANET = 2;
+// location_type values that put a planet index in location_index. The tables list only 2;
+// every live planet task so far (type 13, 2026-12) used 1 with a real planet index (UI-H1).
+const LOCATION_PLANET = new Set([1, 2]);
 
 export type TaskView = {
   text: string;
@@ -38,10 +40,9 @@ export function describeTask(
     return i < 0 ? undefined : task.values[i];
   };
   const goal = value(VT.goal) || null;
-  const planetIndex =
-    value(VT.locationType) === LOCATION_PLANET
-      ? (value(VT.locationIndex) ?? null)
-      : null;
+  const planetIndex = LOCATION_PLANET.has(value(VT.locationType) ?? 0)
+    ? (value(VT.locationIndex) ?? null)
+    : null;
   const planet = planetIndex === null ? undefined : planetName(planetIndex);
   const faction = factionOf(value(VT.race) ?? 0)?.name;
   const count = goal === null ? "" : ` ${formatNumber(goal)}`;

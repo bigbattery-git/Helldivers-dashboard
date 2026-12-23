@@ -28,6 +28,22 @@ describe("describeTask", () => {
     expect(view.planetIndex).toBe(1);
   });
 
+  // UI-H1: every planet task seen live (2026-12-08 to 12-25) uses location_type 1, not 2.
+  it("names the planet of a live hold task with location_type 1", () => {
+    const [hold, hold2] = assignment[1].setting.tasks as Task[];
+    const live = (i: number) => ({ 110: "베크밤 III" })[i];
+    const view = describeTask(hold, 0, live);
+    expect(view.text).toBe("베크밤 III 확보 유지");
+    expect(view.planetIndex).toBe(110);
+    // The stats chart passes no names; the index stays for the map and front cards.
+    expect(describeTask(hold2, 0, () => undefined).planetIndex).toBe(249);
+  });
+
+  it("gives no planet when the location is not a planet", () => {
+    // location_type 0, location_index 0 (Super Earth's index) on the kill tasks.
+    expect(describeTask(tasks[0], 0, names).planetIndex).toBeNull();
+  });
+
   it("falls back for unknown task types", () => {
     const view = describeTask(
       { type: 99, values: [], valueTypes: [] },
