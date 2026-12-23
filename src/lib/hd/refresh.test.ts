@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   behind,
   LIVE,
+  MIN_REFRESH_MS,
   msToNextCheck,
   shouldRefresh,
   SLOW,
@@ -100,6 +101,21 @@ describe("shouldRefresh", () => {
 
   it("does not refresh a page that is up to date", () => {
     expect(shouldRefresh("2026-10-29T12:30:02Z", now, LIVE, null)).toBe(false);
+  });
+
+  // UI-C1: /news re-ran its check right after each refresh and asked ~8 times a second while
+  // its slow run had not landed (production 2026-12-23).
+  it("does not refresh again right after a refresh while still behind", () => {
+    const t = at("2026-10-29T12:17:10Z");
+    const page = "2026-10-29T12:00:02Z";
+    expect(shouldRefresh(page, t, SLOW, t - 1_000)).toBe(false);
+    expect(shouldRefresh(page, t, SLOW, t - MIN_REFRESH_MS + 1)).toBe(false);
+  });
+
+  it("still refreshes on the next minute check, even one that lands 5 s early (jitter)", () => {
+    expect(shouldRefresh("2026-10-29T12:29:02Z", now, LIVE, now - 55_000)).toBe(
+      true,
+    );
   });
 
   it("does not treat a slow page one window behind as stalled", () => {

@@ -15,6 +15,9 @@ export const SLOW: Cadence = { period: SLOT_MS, offset: 2 * MINUTE_MS };
 
 // Collector down: a visible tab asks at most this often instead of every minute.
 export const STALL_RETRY = 5 * MINUTE_MS;
+// Never twice within this, whatever runs the check (UI-C1). Below a minute less the 0-5 s
+// jitter, so the regular minute check still refreshes.
+export const MIN_REFRESH_MS = 30_000;
 
 // Start of the newest run that should be on screen by `now`. Taken from `now - offset`, so the
 // answer does not depend on where in the minute the tab's timer happens to fire.
@@ -38,7 +41,7 @@ export function behind(startedAt: string | null, now: number, c: Cadence) {
 
 // Whether the tab should call router.refresh() now. While the page is more than a few runs
 // behind (the collector is down, so a refresh brings the same data), it retries every
-// STALL_RETRY instead of every minute (P-06).
+// STALL_RETRY instead of every minute (P-06). Never more often than MIN_REFRESH_MS.
 export function shouldRefresh(
   startedAt: string | null,
   now: number,
@@ -46,9 +49,8 @@ export function shouldRefresh(
   lastRefreshAt: number | null,
 ) {
   if (!behind(startedAt, now, c)) return false;
+  if (lastRefreshAt === null) return true;
   const stalled =
     !startedAt || due(now, c) - Date.parse(startedAt) > c.period + STALL_RETRY;
-  return (
-    !stalled || lastRefreshAt === null || now - lastRefreshAt >= STALL_RETRY
-  );
+  return now - lastRefreshAt >= (stalled ? STALL_RETRY : MIN_REFRESH_MS);
 }

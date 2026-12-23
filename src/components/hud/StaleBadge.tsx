@@ -28,7 +28,12 @@ export function StaleBadge({
   const lastRefreshAt = useRef<number | null>(null);
   const startedAt = last?.startedAt ?? null;
   const dataAt = last?.dataAt ?? null;
+  // A server page passes `cadence` as a new object on every render (each refresh), so the effect
+  // depends on its numbers; depending on the object re-ran it, and its immediate check refreshed
+  // again, in a loop (UI-C1).
+  const { period, offset } = cadence;
   useEffect(() => {
+    const cadence = { period, offset };
     const check = () => {
       const now = Date.now();
       setStale(!dataAt || now - new Date(dataAt).getTime() > STALE_MS);
@@ -57,7 +62,7 @@ export function StaleBadge({
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", check);
     };
-  }, [startedAt, dataAt, cadence, router]);
+  }, [startedAt, dataAt, period, offset, router]);
   if (!stale) return null;
   return (
     <span className="inline-flex items-center gap-1 border border-line px-1.5 py-0.5 font-mono text-[11px] tracking-[1px] text-strong">

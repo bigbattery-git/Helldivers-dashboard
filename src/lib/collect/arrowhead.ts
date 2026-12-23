@@ -17,8 +17,13 @@ const STATIC_PLANETS_URL =
 const WEEK_SEC = 7 * 24 * 60 * 60;
 // Community mirror of the same paths (D-03, docs/research/game-api.md B). English only, 5 calls per 10 s per IP.
 const MIRROR = "https://api.helldivers2.dev/raw/api";
-// War time and real time move together, so a larger jump means a bad Date header or clock.
+// War time and real time mostly move together, so a larger jump may be a bad Date header or clock.
 const OFFSET_DRIFT_SEC = 120;
+// War time does fall behind real time (seen after a collection gap: +168 s, then +369 s in 18 days).
+// A jump is taken once this many earlier primary runs in a row measured the same (±OFFSET_AGREE_SEC),
+// so a stored offset that went wrong corrects itself (COL-1).
+const OFFSET_CONFIRM_RUNS = 2;
+const OFFSET_AGREE_SEC = 10;
 
 // Fallback state for one collection run, shared by every Arrowhead call.
 export type Mirror = { primaryDown: boolean; mirrorDown: boolean };
@@ -310,13 +315,19 @@ export async function collectStatus(ctx: CollectContext) {
     fallback,
   } = await get(ctx.mirror, `/WarSeason/${ctx.warId}/Status`, statusSchema, EN);
   const measured = Math.round(date.getTime() / 1000) - status.time;
-  // shortcut: a real jump over 2 minutes is rejected forever, fix war.time_offset_sec by hand if it happens.
+  const stored = ctx.offset;
   const accepted =
     Number.isFinite(measured) &&
-    (ctx.offset == null ||
+    (stored == null ||
       // Mirror snapshots trail its Date header by up to ~20 s, so a stored offset is kept.
-      (!fallback && Math.abs(measured - ctx.offset) <= OFFSET_DRIFT_SEC));
-  const offset = accepted ? measured : ctx.offset;
+      (!fallback &&
+        (Math.abs(measured - stored) <= OFFSET_DRIFT_SEC ||
+          (await jumpConfirmed(db, measured)))));
+  const rebased =
+    accepted &&
+    stored != null &&
+    Math.abs(measured - stored) > OFFSET_DRIFT_SEC;
+  const offset = accepted ? measured : stored;
   if (offset == null)
     throw new Error(`war time offset invalid: ${measured}, none stored`);
   ctx.offset = offset;
@@ -428,8 +439,34 @@ export async function collectStatus(ctx: CollectContext) {
     effectsStarted: started.length,
     effectsEnded: ended.length,
     ...(accepted || fallback ? {} : { offsetRejected: measured }),
+    ...(rebased ? { offsetRebased: stored } : {}),
     ...flag(fallback),
   };
+}
+
+// Whether the last OFFSET_CONFIRM_RUNS runs with a Status result all rejected about the same
+// offset. A mirror run or an accepted offset in between breaks the streak (no offsetRejected).
+async function jumpConfirmed(db: PrismaClient, measured: number) {
+  const runs = await db.collectionRun.findMany({
+    where: {
+      finishedAt: { not: null },
+      results: { path: ["status", "status"], equals: "ok" },
+    },
+    orderBy: { startedAt: "desc" },
+    take: OFFSET_CONFIRM_RUNS,
+    select: { results: true },
+  });
+  return (
+    runs.length === OFFSET_CONFIRM_RUNS &&
+    runs.every((r) => {
+      const prior = (r.results as { status?: { offsetRejected?: unknown } })
+        .status?.offsetRejected;
+      return (
+        typeof prior === "number" &&
+        Math.abs(prior - measured) <= OFFSET_AGREE_SEC
+      );
+    })
+  );
 }
 
 function requireOffset(ctx: CollectContext) {

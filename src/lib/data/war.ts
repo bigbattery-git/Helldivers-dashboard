@@ -58,25 +58,29 @@ export async function getWarOverview(): Promise<WarOverview | null> {
   });
   const before = baseline?.slot;
 
-  const [war, planets, now, past, campaigns, events, effects] =
-    await Promise.all([
-      db.war.findFirst({
-        orderBy: { id: "desc" },
-        select: { startedAt: true },
-      }),
-      db.planet.findMany({ where: { disabled: false } }),
-      db.planetSnapshot.findMany({ where: { slot } }),
-      before ? db.planetSnapshot.findMany({ where: { slot: before } }) : [],
-      db.campaign.findMany({ where: { lastSeenAt: slot } }),
-      db.planetEvent.findMany({
-        where: { startedAt: { lte: slot }, expiresAt: { gt: slot } },
-      }),
-      db.planetEffect.findMany({ where: { endedAt: null } }),
-    ]);
+  const [war, planets, now, past, campaigns, effects] = await Promise.all([
+    db.war.findFirst({
+      orderBy: { id: "desc" },
+      select: { startedAt: true },
+    }),
+    db.planet.findMany({ where: { disabled: false } }),
+    db.planetSnapshot.findMany({ where: { slot } }),
+    before ? db.planetSnapshot.findMany({ where: { slot: before } }) : [],
+    db.campaign.findMany({ where: { lastSeenAt: slot } }),
+    db.planetEffect.findMany({ where: { endedAt: null } }),
+  ]);
+  // A planet is under defense when this slot's Status gave it event health; the event is the one
+  // of its own campaign. Matching by time instead missed a defense that started seconds after the
+  // minute slot, and could pick an older event of the same planet (DATA-1).
+  const events = await db.planetEvent.findMany({
+    where: { campaignId: { in: campaigns.map((c) => c.id) } },
+    orderBy: { startedAt: "asc" },
+  });
   const planetBy = new Map(planets.map((p) => [p.index, p]));
   const snapBy = new Map(now.map((s) => [s.planetIndex, s]));
   const prevBy = new Map(past.map((s) => [s.planetIndex, s]));
-  const eventBy = new Map(events.map((e) => [e.planetIndex, e]));
+  // The newest event wins when a campaign has more than one.
+  const eventBy = new Map(events.map((e) => [e.campaignId, e]));
 
   const progressOf = (
     s: (typeof now)[number],
@@ -91,7 +95,7 @@ export async function getWarOverview(): Promise<WarOverview | null> {
     const p = planetBy.get(c.planetIndex);
     const s = snapBy.get(c.planetIndex);
     if (!p || !s) return [];
-    const e = eventBy.get(c.planetIndex);
+    const e = s.eventHealth != null ? eventBy.get(c.id) : undefined;
     const progress = progressOf(s, p.maxHealth, e?.maxHealth);
     const prev = prevBy.get(c.planetIndex);
     return [
