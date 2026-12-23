@@ -14,7 +14,13 @@ export function getDb(): PrismaClient {
       statement_timeout: 8_000,
       query_timeout: 10_000,
     });
-    globalForPrisma.prisma = new PrismaClient({ adapter });
+    // No query plan cache: its key marks which parameters hold equal values, so the per-minute
+    // snapshot batches (273 rows) get a new key nearly every run. Each ~1.5 MB plan then stayed
+    // in the 1,000-entry cache until the 259 MB heap ran out, every ~157 runs.
+    globalForPrisma.prisma = new PrismaClient({
+      adapter,
+      queryPlanCacheMaxSize: 0,
+    });
   }
   return globalForPrisma.prisma;
 }
