@@ -227,6 +227,51 @@ describe("collectStatus", () => {
     expect(ops()[0].op).toBe("planetSnapshot.createMany");
   });
 
+  // Production 2026-12-23: stored 1707940633, Arrowhead measured ~1707941002 on every run
+  // since a collection gap, so every run was rejected and events were saved ~6 minutes early.
+  const statusRun = (offsetRejected?: number, fallback?: boolean) => ({
+    results: { status: { status: "ok", offsetRejected, fallback } },
+  });
+  const measuring = (offset: number) =>
+    vi.mocked(fetchJson).mockResolvedValue({
+      data: statusSchema.parse(status),
+      date: new Date((85058100 + offset) * 1000),
+    });
+
+  it("rebases on a jump the previous runs measured too", async () => {
+    measuring(1_707_941_002);
+    const { db, ops } = fakeDb({
+      collectionRun: [statusRun(1_707_940_998), statusRun(1_707_941_005)],
+    });
+    const ctx = ctxOf(db, 1_707_940_633);
+
+    const result = await collectStatus(ctx);
+
+    expect(ctx.offset).toBe(1_707_941_002);
+    expect(result).not.toHaveProperty("offsetRejected");
+    expect(result).toMatchObject({ offsetRebased: 1_707_940_633 });
+    expect(ops()[0]).toMatchObject({
+      op: "war.update",
+      args: { data: { timeOffsetSec: 1_707_941_002 } },
+    });
+  });
+
+  it("keeps rejecting a jump without enough agreeing primary runs", async () => {
+    measuring(1_707_941_002);
+    for (const runs of [
+      [statusRun(1_707_941_000)],
+      [statusRun(1_707_941_000), statusRun(1_707_940_800)],
+      [statusRun(1_707_941_000), statusRun(undefined, true)],
+    ]) {
+      const { db, ops } = fakeDb({ collectionRun: runs });
+      const ctx = ctxOf(db, 1_707_940_633);
+      const result = await collectStatus(ctx);
+      expect(ctx.offset).toBe(1_707_940_633);
+      expect(result).toMatchObject({ offsetRejected: 1_707_941_002 });
+      expect(ops()[0].op).toBe("planetSnapshot.createMany");
+    }
+  });
+
   it("fails without any valid offset", async () => {
     vi.mocked(fetchJson).mockResolvedValue({
       data: statusSchema.parse(status),
